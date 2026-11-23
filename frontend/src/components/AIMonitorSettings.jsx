@@ -44,6 +44,26 @@ function SearchQueries({ queries }) {
     : <p className="workspace-muted">No individual search queries were recorded.</p>;
 }
 
+export function monitorSettingsDraft(result) {
+  return { enabled: Boolean(result.enabled), runsPerDay: result.runsPerDay,
+    maxCandidates: result.maxCandidates, maxToolCalls: result.maxToolCalls,
+    scopeFocus: result.scopeFocus || "", dailyWarningUsd: result.dailyWarningUsd ?? 0,
+    costRates: result.costRates || {} };
+}
+
+export function AutomaticReportingWindow({ window }) {
+  const modeLabels = { bootstrap: "Initial collection", incremental: "Collecting new reports", catchup: "Catching up after a gap" };
+  return <section aria-label="Automatic reporting window">
+    <h3>Automatic reporting window</h3>
+    <p className="admin-help">Each run continues from the last completed discovery window. A short overlap catches late-indexed reports; failed or incomplete searches do not move the checkpoint forward.</p>
+    {window ? <>
+      <p>{modeLabels[window.mode] || "Saved collection schedule"} · {readableUTCDate(window.windowStart)} – {readableUTCDate(window.windowEnd)}.</p>
+      <p className="workspace-muted">Saved schedule: every {window.intervalHours ?? "—"} hours · {window.overlapHours ?? "—"} hours of overlap. Last discovery checkpoint: {readableUTCDate(window.checkpointAt)}.</p>
+    </> : <p className="workspace-muted">The next reporting window will be calculated automatically when monitoring status is available.</p>}
+    <p className="admin-help">Previously checked pages and queries guide the next search towards new evidence. New articles and material updates remain eligible, including from publishers already checked.</p>
+  </section>;
+}
+
 export function DailySearchCoverage({ coverage }) {
   if (!coverage) return <section aria-label="Daily search checks">
     <h3>Daily search checks (UTC)</h3>
@@ -75,6 +95,7 @@ export function RunSearchCoverage({ coverage }) {
   const completed = new Set(passes.filter((pass) => pass?.status === "completed").map((pass) => pass.name));
   const completedCount = ["primary", "gap_check"].filter((name) => completed.has(name)).length;
   const verification = coverage.verification || {};
+  const reuse = coverage.resourceReuse;
   const limitations = recordedText(coverage.limitations);
   return <details className="workspace-card workspace-disclosure">
     <summary>{completedCount} of 2 discovery passes completed · source verification: {verificationStatuses[verification.status] || "Not recorded"}</summary>
@@ -85,6 +106,11 @@ export function RunSearchCoverage({ coverage }) {
       <SearchQueries queries={pass.queries} />
     </section>)}
     <p>Verification: {recordedCount(verification.leadsSelected)} leads selected · {recordedCount(verification.leadsDeferred)} deferred · {recordedCount(verification.recheckedReports)} existing drafts rechecked · {recordedCount(verification.updatedReports)} drafts updated.</p>
+    {reuse && <section aria-label="Research reuse">
+      <h4>Research reuse</h4>
+      <p>{recordedCount(reuse.skippedLeads)} repeated leads skipped before verification · {recordedCount(reuse.knownResources)} previously checked pages and {recordedCount(reuse.knownQueries)} earlier queries available to this run.</p>
+      <p className="workspace-muted">{recordedCount(reuse.openedResources)} page opens recorded · {recordedCount(reuse.repeatedResourceOpens)} repeat page opens observed. Search tools may revisit a page; the journal records these repeats.</p>
+    </section>}
     {limitations.length > 0 && <><h4>Remaining gaps and limits</h4><ul>{limitations.map((note, index) => <li key={`${index}-${note}`}>{note}</li>)}</ul></>}
     <p className="admin-help">Both discovery passes and source verification share the run’s tool allowance. Completed searches do not establish complete coverage of the open web.</p>
   </details>;
@@ -99,10 +125,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
 
   function accept(result) {
     setStatus(result);
-    setDraft({ enabled: Boolean(result.enabled), runsPerDay: result.runsPerDay,
-      lookbackHours: result.lookbackHours, maxCandidates: result.maxCandidates,
-      maxToolCalls: result.maxToolCalls, scopeFocus: result.scopeFocus || "",
-      dailyWarningUsd: result.dailyWarningUsd ?? 0, costRates: result.costRates || {} });
+    setDraft(monitorSettingsDraft(result));
   }
 
   useEffect(() => {
@@ -190,6 +213,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
           {status.usageToday?.warning && <p className="inline-error" role="alert">Estimated discovery spend reached the daily warning threshold of {usd(status.dailyWarningUsd)}.</p>}
           {status.usageToday?.unpricedRuns > 0 && <p className="workspace-muted">{status.usageToday.unpricedRuns} runs without an estimate are excluded from totals.</p>}
           <DailySearchCoverage coverage={status.coverageToday} />
+          <AutomaticReportingWindow window={status.automaticWindow} />
           <form onSubmit={save}>
             <label className="monitor-toggle">
               <input type="checkbox" checked={draft.enabled} disabled={busy || !status.serverEnabled || (!status.keyConfigured && !draft.enabled)}
@@ -202,16 +226,12 @@ export function AIMonitorSettings({ client, onRunComplete }) {
                   {[3, 4, 6].map((count) => <option key={count} value={count}>{count} runs per day</option>)}
                 </select>
               </label>
-              <label>Look back (hours)
-                <input type="number" min="1" max="168" step="1" required value={draft.lookbackHours} disabled={busy}
-                  onChange={(event) => setDraft({ ...draft, lookbackHours: Number(event.target.value) })} />
-              </label>
               <label>Maximum candidates per run
                 <input type="number" min="1" max="10" step="1" required value={draft.maxCandidates} disabled={busy}
                   onChange={(event) => setDraft({ ...draft, maxCandidates: Number(event.target.value) })} />
               </label>
               <label>Web tool calls per run
-                <input type="number" min="2" max="30" step="1" required value={draft.maxToolCalls} disabled={busy}
+                <input type="number" min="2" max="60" step="1" required value={draft.maxToolCalls} disabled={busy}
                   onChange={(event) => setDraft({ ...draft, maxToolCalls: Number(event.target.value) })} />
               </label>
               <label className="wide-field">Search priorities (optional)
