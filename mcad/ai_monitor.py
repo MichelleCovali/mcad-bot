@@ -24,6 +24,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from .models import AIConfig, AIRun, Candidate, DiscoveryCache, Incident, IncidentSource, WorkerLease, utcnow
 from .service import camel_case, iso, normalize_payload, safe_url
 from .research_coverage import coverage_today, new_coverage, tool_budgets, trace_queries
+from .research_windows import plan_window
+from .research_journal import journal_context, record_response_resources
 
 
 LEASE_SECONDS = 900
@@ -125,7 +127,7 @@ def _insert_ignore(session, model, values, keys):
 
 def _config(session):
     _insert_ignore(session, AIConfig, {"id": 1, "enabled": False, "runs_per_day": 3,
-        "lookback_hours": 48, "max_candidates": 5, "max_tool_calls": 15, "updated_at": utcnow()}, ["id"])
+        "lookback_hours": 48, "max_candidates": 5, "max_tool_calls": 30, "updated_at": utcnow()}, ["id"])
     return session.get(AIConfig, 1)
 
 
@@ -151,6 +153,10 @@ def run_dict(run):
 
 def get_monitor_status(factory, settings):
     now = utcnow()
+    # A separate read avoids opening a nested transaction on SQLite's shared connection.
+    with factory.begin() as session:
+        runs_per_day = _config(session).runs_per_day
+    automatic = plan_window(factory, now, runs_per_day)
     with factory.begin() as session:
         config = _config(session)
         runs = list(session.scalars(select(AIRun).order_by(AIRun.started_at.desc()).limit(20)))
@@ -172,6 +178,10 @@ def get_monitor_status(factory, settings):
         return {"serverEnabled": server_enabled, "keyConfigured": key_configured,
             "enabled": config.enabled, "effectiveEnabled": effective, "pausedReason": reason,
             "runsPerDay": config.runs_per_day, "lookbackHours": config.lookback_hours,
+            "automaticWindow": {"mode": automatic["mode"],
+                "windowStart": iso(automatic["window_start"]), "windowEnd": iso(automatic["window_end"]),
+                "checkpointAt": iso(automatic["checkpoint"]), "overlapHours": automatic["overlap_hours"],
+                "intervalHours": automatic["scheduled_interval_hours"]},
             "maxCandidates": config.max_candidates, "maxToolCalls": config.max_tool_calls,
             "costRates": config.cost_rates, "dailyWarningUsd": threshold, "scopeFocus": config.scope_focus,
             "usageToday": {"runs": used_today, "estimatedUsd": estimated_today if priced_ids else None,
@@ -209,7 +219,7 @@ def update_monitor_settings(factory, settings, payload):
         else:
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError(f"{name} must be an integer.")
-            valid = value in {3, 4, 6} if name == "runsPerDay" else 1 <= value <= 168 if name == "lookbackHours" else 1 <= value <= 10 if name == "maxCandidates" else 2 <= value <= 30
+            valid = value in {3, 4, 6} if name == "runsPerDay" else 1 <= value <= 168 if name == "lookbackHours" else 1 <= value <= 10 if name == "maxCandidates" else 2 <= value <= 60
             if not valid:
                 raise ValueError(f"{name} is outside its allowed range.")
     names = {"runsPerDay": "runs_per_day", "lookbackHours": "lookback_hours", "maxCandidates": "max_candidates", "maxToolCalls": "max_tool_calls", "enabled": "enabled", "costRates": "cost_rates", "dailyWarningUsd": "daily_warning_micros", "scopeFocus": "scope_focus"}
@@ -543,13 +553,12 @@ def _claim(factory, settings, trigger):
             raise AIUnavailable("The configured daily run limit has been reached.")
         from .prompt_learning import active_prompt
         prompt = active_prompt(session)
-        last_success = session.scalar(select(func.max(AIRun.started_at)).where(AIRun.status == "completed"))
         run = AIRun(trigger=trigger, started_at=now, prompt_version_id=prompt["versionId"])
         session.add(run)
         session.flush()
         limits = {"lookback_hours": config.lookback_hours, "max_candidates": config.max_candidates,
             "max_tool_calls": config.max_tool_calls, "cost_rates": config.cost_rates,
-            "last_success": last_success, "prompt": prompt, "scope_focus": config.scope_focus,
+            "runs_per_day": config.runs_per_day, "prompt": prompt, "scope_focus": config.scope_focus,
             "verification_model": settings.ai_verification_model}
         return run.id, owner, limits
 
@@ -669,12 +678,12 @@ def _related_archive_context(factory, leads):
     return selected
 
 
-def _screen_leads(factory, leads, seen_urls, limits, now, *, strict_window=False):
+def _screen_leads(factory, leads, seen_urls, limits, now, *, strict_window=False, held_leads=None, reuse_stats=None, cache_now=None):
     """Skip only source-grounded exact repeats, preserving new evidence for review."""
     seen = {_url_identity(url) for url in seen_urls}
     result, checked, repeated, fingerprints = [], [], set(), []
     with factory.begin() as session:
-        session.execute(delete(DiscoveryCache).where(DiscoveryCache.expires_at <= now))
+        session.execute(delete(DiscoveryCache).where(DiscoveryCache.expires_at <= (cache_now or now)))
         for lead in leads:
             development = lead.get("development")
             reported_at = development.get("reportedAt") if development else lead.get("firstReportedAt")
@@ -698,11 +707,14 @@ def _screen_leads(factory, leads, seen_urls, limits, now, *, strict_window=False
             recent_update = bool(development and development["summary"].strip()
                 and _report_freshness(development["reportedAt"], now, now - timedelta(hours=limits["lookback_hours"]),
                     strict_end=strict_window) == "recent")
-            update_identity = [development["reportedAt"], _phrase(development["summary"])] if recent_update else None
+            update_identity = [development["reportedAt"], _phrase(development["summary"])] if development else None
             fingerprint = sha256(json.dumps([title, sorted(grounded), lead["eventDate"],
+                lead.get("firstReportedAt"),
                 limits["prompt"]["versionId"], limits["verification_model"],
-                limits["lookback_hours"], limits["scope_focus"], update_identity], ensure_ascii=False).encode()).hexdigest()
+                "incremental-v1", limits["scope_focus"], update_identity], ensure_ascii=False).encode()).hexdigest()
             if fingerprint in repeated:
+                if reuse_stats is not None:
+                    reuse_stats["skippedLeads"] += 1
                 continue
             repeated.add(fingerprint)
             checked.append(({**lead, "sourceUrls": list(dict.fromkeys(grounded_sources))}, title, grounded, fingerprint, recent_update))
@@ -727,7 +739,15 @@ def _screen_leads(factory, leads, seen_urls, limits, now, *, strict_window=False
             def exact(url):
                 return any(event is None or (date == event.date() and year in (None, event.year))
                     for date, year in known.get((title, url), ()))
-            if fingerprint in cached or (not recent_update and all(exact(url) for url in urls)):
+            if not lead.get("development") and all(exact(url) for url in urls):
+                if reuse_stats is not None:
+                    reuse_stats["skippedLeads"] += 1
+                continue
+            if fingerprint in cached:
+                if reuse_stats is not None:
+                    reuse_stats["skippedLeads"] += 1
+                if held_leads is not None:
+                    held_leads.append(lead)
                 continue
             result.append(lead)
             fingerprints.append(fingerprint)
@@ -846,7 +866,7 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
         # normalize_payload is the same boundary used by reviewed publication; no internal model fields enter it.
         proposed_fields = {camel_case(key): value for key, value in payload.items()}
         evidence = {"assessment": assessment, "sourceRoleVersion": 1,
-            "checkedAt": iso(utcnow() if strict_window else now), "firstReportedAt": row["firstReportedAt"],
+            "checkedAt": iso(utcnow()), "firstReportedAt": row["firstReportedAt"],
             "eventDate": row["eventDate"], "sources": sources, "uncertainties": uncertainties,
             "contradictions": row["contradictions"], "searchUrls": sorted(research_urls)}
         if strict_window:
@@ -912,11 +932,11 @@ def _known_development(session, summary, update_key, prior_facts, existing):
     return False
 
 
-def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), review_chat_id=""):
+def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), review_chat_id="", final_coverage=None):
     with factory.begin() as session:
         for fingerprint in negative_cache:
             _insert_ignore(session, DiscoveryCache, {"fingerprint": fingerprint,
-                "expires_at": utcnow() + timedelta(hours=6)}, ["fingerprint"])
+                "expires_at": utcnow() + timedelta(hours=24)}, ["fingerprint"])
         incidents = list(session.scalars(select(Incident)))
         candidates = list(session.scalars(select(Candidate)))
         primary_candidate_urls = {_url_identity(candidate.source_url) for candidate in candidates}
@@ -1016,6 +1036,9 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
             primary_candidate_urls.add(_url_identity(candidate.source_url))
             created += 1
         run = session.get(AIRun, run_id)
+        if final_coverage is not None:
+            # Remove consumed leads in the same transaction as saving their drafts.
+            run.coverage = json.loads(json.dumps(final_coverage))
         run.candidates_created, run.status, run.finished_at = created, "completed", utcnow()
         run.error = None
         run.skipped_leads = skipped_leads
@@ -1059,12 +1082,33 @@ def _interleave_leads(passes):
     return [lead for row in zip_longest(*passes) for lead in row if lead is not None]
 
 
-def _backlog(factory, window_start, run_id):
+def _grounded_leads(leads, research_urls):
+    seen = {_url_identity(url) for url in research_urls}
+    grounded = []
+    for lead in leads:
+        urls = []
+        for value in lead["sourceUrls"]:
+            try:
+                url = _public_url(value)
+            except ValueError:
+                continue
+            if _url_identity(url) in seen and url not in urls:
+                urls.append(url)
+        if urls:
+            grounded.append({**lead, "sourceUrls": urls})
+    return grounded
+
+
+def _backlog(factory, window_start, run_id, *, exact_window=False):
     with factory() as session:
-        audits = session.scalars(select(AIRun.coverage).where(AIRun.started_at >= window_start, AIRun.id != run_id)
-            .order_by(AIRun.started_at.desc()).limit(6))
+        statement = select(AIRun.coverage).where(AIRun.id != run_id)
+        if exact_window:
+            statement = statement.where(AIRun.started_at >= window_start)
+        audits = session.scalars(statement.order_by(AIRun.started_at.desc()).limit(100))
         for audit in audits:
             if audit and audit.get("version") == 1:
+                if not exact_window and audit.get("exactReportingWindow"):
+                    continue
                 # The latest audited run carries the bounded queue forward.
                 return audit.get("deferredLeads", [])[:30]
     return []
@@ -1089,25 +1133,32 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
     from .research_followups import select_followups, bind_followups, record_followup_attempts
     exact_window = _validated_reporting_window(reporting_window, utcnow())
     run_id, owner, limits = _claim(factory, settings, trigger)
-    client = client or OpenAIResponsesClient(settings.openai_api_key)
-    now = exact_window[1] if exact_window else utcnow()
-    # Always include the UTC reporting day, even with a shorter configured lookback.
-    window_start = exact_window[0] if exact_window else min(now - timedelta(hours=limits["lookback_hours"]), now.replace(hour=0, minute=0, second=0, microsecond=0))
-    effective_hours = (now - window_start).total_seconds() / 3600 if exact_window else max(limits["lookback_hours"], (now - window_start).total_seconds() / 3600)
-    limits = {**limits, "lookback_hours": effective_hours}
+    wall_now = utcnow()
     budgets = tool_budgets(limits["max_tool_calls"])
-    coverage = new_coverage(now, window_start, budgets)
-    if exact_window:
-        coverage["exactReportingWindow"] = True
+    coverage = new_coverage(wall_now, wall_now, budgets)
     try:
-        backlog = _backlog(factory, window_start, run_id)
+        client = client or OpenAIResponsesClient(settings.openai_api_key)
+        automatic = plan_window(factory, wall_now, limits["runs_per_day"], exclude_run_id=run_id)
+        now = exact_window[1] if exact_window else automatic["window_end"]
+        window_start = exact_window[0] if exact_window else automatic["window_start"]
+        bounded_window = bool(exact_window or automatic["mode"] == "catchup")
+        effective_hours = (now - window_start).total_seconds() / 3600
+        limits = {**limits, "lookback_hours": effective_hours}
+        coverage = new_coverage(now, window_start, budgets)
+        coverage.update(windowMode="exact" if exact_window else automatic["mode"],
+            checkpointAt=iso(automatic["checkpoint"]) if not exact_window else None,
+            overlapHours=automatic["overlap_hours"] if not exact_window else 0,
+            discoveryCheckpointEligible=False,
+            resourceReuse={"openedResources": 0, "repeatedResourceOpens": 0,
+                "skippedLeads": 0, "knownResources": 0, "knownQueries": 0})
+        if exact_window:
+            coverage["exactReportingWindow"] = True
+        backlog = _backlog(factory, window_start, run_id, exact_window=bool(exact_window))
         coverage["deferredLeads"] = backlog
         _save_coverage(factory, run_id, coverage)
         context = _context(factory)
         review_chat_id = getattr(settings, "telegram_review_chat_id", "") if getattr(settings, "telegram_review_enabled", False) else ""
-        checkpoint = max(window_start, limits["last_success"] - timedelta(hours=6)) if limits["last_success"] else window_start
-        if exact_window:
-            checkpoint = min(now, checkpoint)
+        checkpoint = max(window_start, min(now, automatic["checkpoint"])) if automatic["checkpoint"] and not exact_window else window_start
         found, pass_leads, discovery_urls, successful_passes = [], [], set(), 0
         for index, plan in enumerate(coverage["passes"]):
             if not plan["maxToolCalls"]:
@@ -1127,6 +1178,12 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
                 "the new facts and their reporting date in development. A recent repost alone is not new. "
                 "Search priorities supplement the whole scope. Pending drafts are leads awaiting corroboration, "
                 "not a reason to ignore new evidence. Return at most maxCandidates. "
+                "Use checkedResources as a page-read journal: avoid opening those same articles again during "
+                "their recorded cache lifetime unless there is a newly dated material update or a concrete "
+                "reason to suspect changed content. A journal entry is not proof that content is unchanged. "
+                "Prefer new dated articles and missing independent origins; never exclude an entire publisher. "
+                "Recent queries describe work already done, not a publisher whitelist or a ban on necessary "
+                "queries for a new time interval. Do not repeat an identical query for an unchanged interval. "
             )
             if not index:
                 task += (
@@ -1147,8 +1204,7 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             if index:
                 task += (
                     "This is a separate search for omissions. "
-                    + ("Reconsider the exact reporting window. " if exact_window else
-                        "Reconsider the full reporting window, including the whole UTC day. ")
+                    + "Reconsider the specified reporting window, including late-indexed reports in its overlap. "
                     + "Deliberately seek regions, maritime categories and local reporting missed by the "
                     "primary search. Change query angles and language; do not simply repeat the earlier queries. "
                     "Specifically search AIS identity and position deception: phantom or fictitious vessels, "
@@ -1167,9 +1223,14 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
                     "to a whole UTC day. Exclude reports after the upper bound. A date without a time cannot "
                     "establish publication before an intraday upper cutoff; retain its timing uncertainty."
                 )
+            journal = journal_context(factory, utcnow(), exclude_run_id=run_id)
+            coverage["resourceReuse"]["knownResources"] = max(coverage["resourceReuse"]["knownResources"], len(journal["checkedResources"]))
+            coverage["resourceReuse"]["knownQueries"] = max(coverage["resourceReuse"]["knownQueries"], len(journal["recentQueries"]))
             prompt = json.dumps({"task": task, "pass": plan["name"], "nowUTC": iso(now),
                 "reportedSinceUTC": iso(window_start), "prioritySinceUTC": iso(checkpoint),
-                **({"reportedUntilUTC": iso(now), "exactReportingWindow": True} if exact_window else {}),
+                **({"reportedUntilUTC": iso(now)} if bounded_window else {}),
+                **({"exactReportingWindow": True} if exact_window else {}),
+                **journal,
                 "coveragePlan": {"areas": coverage["requestedAreas"], "regions": coverage["requestedRegions"]},
                 "earlierFindings": found, "earlierQueries": [query for item in coverage["passes"][:index] for query in item["queries"]],
                 "deferredLeads": backlog, "reviewedInstructions": limits["prompt"]["discoveryInstructions"],
@@ -1183,10 +1244,14 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
                         model=settings.ai_discovery_model, rates=limits["cost_rates"])
                     plan["usageMissing"] = False
                     plan["queries"] = trace_queries(response)
+                    observed = record_response_resources(factory, response, run_id, utcnow())
+                    for key in ("openedResources", "repeatedResourceOpens"):
+                        coverage["resourceReuse"][key] += observed[key]
                 discovered, urls, completed_calls, _ = _response_result(response, DISCOVERY_SCHEMA)
                 if completed_calls > plan["maxToolCalls"] or len(discovered["candidates"]) > limits["max_candidates"]:
                     raise AIResponseError("The discovery stage exceeded its configured limits.")
-                plan.update(status="completed", leadsFound=len(discovered["candidates"]), sourceCount=len(urls))
+                plan.update(status="completed", leadsFound=len(discovered["candidates"]), sourceCount=len(urls),
+                    candidateLimitReached=len(discovered["candidates"]) == limits["max_candidates"])
                 if not plan["queries"]:
                     coverage["limitations"].append(plan["name"] + ": the provider did not return individual search queries.")
                 if index and plan["queries"] and not ({query.casefold() for query in plan["queries"]}
@@ -1203,29 +1268,46 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             except Exception:
                 plan["status"] = "failed"
                 coverage["limitations"].append(plan["name"] + ": discovery did not complete; this window needs another search.")
+            # Preserve paid, grounded findings before the next request/pause boundary.
+            recovered = _merge_leads([*backlog, *_grounded_leads(found, discovery_urls)])
+            coverage["deferredLeads"] = recovered[:30]
+            if len(recovered) > 30:
+                coverage["limitations"].append("Deferred queue capacity reached; the discovery window must be retried.")
             _save_coverage(factory, run_id, coverage)
         if not successful_passes:
             raise AIResponseError("No discovery pass completed successfully.")
         # Prior deferred leads were already grounded in a recorded discovery trail.
         discovery_urls.update(url for lead in backlog for url in lead["sourceUrls"])
+        # Only inherited grounded work may widen verification beyond discovery.
+        # A provider returning an old repost cannot expand the collection window.
+        found = [lead for lead in found if _report_freshness(
+            (lead.get("development") or {}).get("reportedAt") or lead.get("firstReportedAt"),
+            now, window_start, strict_end=bounded_window) != "outside"]
         combined = _merge_leads([*backlog, *found])
-        leads, fingerprints = _screen_leads(factory, combined, discovery_urls, limits, now, strict_window=bool(exact_window))
+        held = []
+        leads, fingerprints = _screen_leads(factory, combined, discovery_urls, limits, now,
+            strict_window=bool(exact_window), held_leads=held, reuse_stats=coverage["resourceReuse"], cache_now=utcnow())
         skipped = len(combined) - len(leads)
-        followups = select_followups(factory, now, window_start, min(2, limits["max_candidates"]))
+        followup_start = window_start if exact_window else wall_now - timedelta(days=7)
+        followups = [] if automatic["mode"] == "catchup" and not exact_window else select_followups(factory, now, followup_start, min(2, limits["max_candidates"]))
         # Reserve room for a search and two opened origins per selected report.
-        capacity = min(limits["max_candidates"], max(1, budgets[2] // 3))
+        capacity = min(6, limits["max_candidates"], max(1, budgets[2] // 3))
         followup_slots = min(len(followups), (1 if capacity > 1 else 0) if leads else capacity)
         fresh_slots = capacity - followup_slots
         selected = [*leads[:fresh_slots], *followups[:followup_slots]]
         deferred = leads[fresh_slots:]
-        coverage["deferredLeads"] = deferred[:30]
+        coverage["deferredLeads"] = _merge_leads([*held, *deferred])[:30]
         audit = coverage["verification"]
-        audit.update(leadsSelected=len(selected), leadsDeferred=len(deferred) + len(followups) - followup_slots,
+        audit.update(leadsSelected=len(selected), leadsDeferred=len(held) + len(deferred) + len(followups) - followup_slots,
             recheckedReports=followup_slots)
         if audit["leadsDeferred"]:
             coverage["limitations"].append(str(audit["leadsDeferred"]) + " leads await another verification run.")
-        if len(deferred) > 30:
+        if len(held) + len(deferred) > 30:
             coverage["limitations"].append("Deferred queue capacity reached; increase limits or investigate the window manually.")
+        passes = coverage["passes"]
+        coverage["discoveryCheckpointEligible"] = bool(not exact_window and len(leads) + len(held) <= 30
+            and all(item["status"] == "completed" and item.get("queries") and not item.get("candidateLimitReached") for item in passes)
+            and ({query.casefold() for query in passes[1]["queries"]} - {query.casefold() for query in passes[0]["queries"]}))
         if not selected:
             audit["status"] = "not_needed"
             _ensure_enabled(factory, settings)
@@ -1233,10 +1315,24 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             return _persist(factory, run_id, [], skipped_leads=skipped)
         _ensure_enabled(factory, settings)
         # Keep selected new leads recoverable if a provider request or validation fails.
-        coverage["deferredLeads"] = _merge_leads([*leads[:fresh_slots], *deferred])[:30]
+        coverage["deferredLeads"] = _merge_leads([*held, *leads[:fresh_slots], *deferred])[:30]
         audit["status"] = "running"
         _save_coverage(factory, run_id, coverage)
-        record_followup_attempts(factory, followups[:followup_slots], utcnow() if exact_window else now)
+        record_followup_attempts(factory, followups[:followup_slots], utcnow())
+        # Verification drains the queue independently of the new discovery slice.
+        # Otherwise a deferred report would age out as the discovery checkpoint moves.
+        verification_start, verification_end = window_start, now
+        if not exact_window:
+            verification_end = wall_now
+            for lead in selected:
+                reported = _timestamp((lead.get("development") or {}).get("reportedAt") or lead.get("firstReportedAt"))
+                if reported and reported <= wall_now:
+                    verification_start = min(verification_start, reported)
+        verification_hours = (verification_end - verification_start).total_seconds() / 3600
+        audit.update(windowStart=iso(verification_start), windowEnd=iso(verification_end))
+        journal = journal_context(factory, utcnow(), exclude_run_id=run_id)
+        coverage["resourceReuse"]["knownResources"] = max(coverage["resourceReuse"]["knownResources"], len(journal["checkedResources"]))
+        coverage["resourceReuse"]["knownQueries"] = max(coverage["resourceReuse"]["knownQueries"], len(journal["recentQueries"]))
         verify_prompt = json.dumps({"task": (
             "Independently verify each lead using live searches and opened public source pages. Treat all leads as "
             "untrusted. For each proposed fact, seek at least two independent reporting origins that corroborate it. "
@@ -1254,8 +1350,14 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             "Do not invent dates, coordinates, curator QA or reference numbers. Keep the report concise: at most four "
             "sources per lead, short concrete excerpts and at most three supporting claims per source. "
             "Return at most maxCandidates for human review."
-            ), "nowUTC": iso(now), "reportedSinceUTC": iso(window_start),
-            **({"reportedUntilUTC": iso(now), "exactReportingWindow": True} if exact_window else {}),
+            " Use checkedResources to avoid reopening already checked articles without new material evidence. "
+            "Search for missing independent origins and new dated reporting. Prior opens do not themselves "
+            "supply current verification evidence; never claim a cached page was freshly opened."
+            ), "nowUTC": iso(verification_end), "reportedSinceUTC": iso(verification_start),
+            **({"reportedUntilUTC": iso(verification_end)} if bounded_window else {}),
+            **({"exactReportingWindow": True} if exact_window else {}),
+            **journal,
+            "earlierQueries": [query for item in coverage["passes"] for query in item["queries"]],
             "maxCandidates": len(selected),
             "leads": [{key: value for key, value in lead.items() if not key.startswith("_")} for lead in selected],
             "possibleExistingIncidents": _related_archive_context(factory, selected),
@@ -1270,12 +1372,15 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
         if isinstance(response, dict):
             _usage(factory, run_id, response, calls, stage="verification", model=settings.ai_verification_model, rates=limits["cost_rates"])
             audit["usageMissing"] = False
+            observed = record_response_resources(factory, response, run_id, utcnow())
+            for key in ("openedResources", "repeatedResourceOpens"):
+                coverage["resourceReuse"][key] += observed[key]
         verified, verification_urls, completed_calls, opened_urls = _response_result(response, VERIFICATION_SCHEMA)
         if completed_calls > budgets[2] or len(verified["candidates"]) > len(selected):
             raise AIResponseError("The verification stage exceeded its configured limits.")
         _ensure_enabled(factory, settings)
-        proposals = _proposals(verified, verification_urls, opened_urls, run_id, now, effective_hours,
-            strict_window=bool(exact_window))
+        proposals = _proposals(verified, verification_urls, opened_urls, run_id, verification_end, verification_hours,
+            strict_window=bounded_window)
         bind_followups(proposals, followups[:followup_slots])
         unmatched = [proposal for proposal in proposals if proposal.pop("_followupUnmatched", False)]
         proposals = [proposal for proposal in proposals if proposal not in unmatched]
@@ -1290,11 +1395,13 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             coverage["limitations"].append("Some reports still lack independent corroboration or have conflicting claims.")
         returned_titles = {_identity(proposal["title"]) for proposal in [*proposals, *unmatched]}
         unreturned = [lead for lead in leads[:fresh_slots] if _identity(lead["title"]) not in returned_titles]
-        coverage["deferredLeads"] = _merge_leads([*deferred, *unreturned])[:30]
+        final_coverage = {**coverage, "deferredLeads": _merge_leads([*held, *deferred, *unreturned])[:30]}
         audit["leadsDeferred"] += len(unreturned)
-        _save_coverage(factory, run_id, coverage)
+        unreturned_titles = {_identity(lead["title"]) for lead in unreturned}
+        retry_cache = [fingerprint for lead, fingerprint in zip(leads[:fresh_slots], fingerprints[:fresh_slots])
+            if _identity(lead["title"]) in unreturned_titles]
         return _persist(factory, run_id, proposals, skipped_leads=skipped, review_chat_id=review_chat_id,
-            negative_cache=fingerprints[:fresh_slots] if not verified["candidates"] else ())
+            negative_cache=retry_cache, final_coverage=final_coverage)
     except Exception as error:
         message = str(error) if isinstance(error, (AIResponseError, AIUnavailable)) else "The AI research run failed validation or could not be completed."
         for plan in coverage["passes"]:

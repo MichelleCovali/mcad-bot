@@ -9,6 +9,35 @@ systems. Ordinary fires, collisions and piracy without this component remain out
 
 ## Behavior
 
+Agreed extension, 23 November: raise the action allowance and make continuous collection
+incremental. Replace the editable fixed lookback with an automatic window derived from
+the latest fully completed discovery pair, the run schedule and an overlap for late
+indexing. Failed, truncated and replayed discovery cannot advance this checkpoint.
+Verification has a separate recoverable queue. Initial collection covers the current
+UTC day and at least one scheduled interval; long downtime is caught up in bounded
+windows without silently discarding the intervening period.
+
+Maintain a persistent, bounded journal of actually opened public URLs and recent
+queries. Supply it to both passes and verification so they can seek new pages and
+missing independent origins rather than repeatedly opening an unchanged article.
+Deterministically suppress repeated verification of the same grounded lead during its
+cache lifetime; new evidence, material developments and reviewed prompt changes bypass
+this cache. A publisher remains eligible for new articles. Built-in web-search tool
+actions are controlled by the provider: the journal reduces duplication but cannot
+guarantee that the provider never revisits a URL. Record observed repeat opens honestly.
+No page content change may be inferred merely from a cache hit or a repeated URL.
+If selected research yields no valid saved report, keep the lead queued with a 24-hour
+retry cache. This applies to both an empty batch and omitted/ineligible rows in a mixed
+batch. New evidence and material developments bypass the cache. Existing uncertain
+saved drafts use their independent missing-evidence followup policy.
+On upgrade, legacy failed fixed-lookback runs do not pin the first automatic window;
+their deferred work survives separately. Failed automatic windows do retain their range.
+
+New configurations default to 30 actions per run, configurable up to 60. Existing
+budgets remain explicit; apply the raised allowance to the local pilot, leaving
+production and main unchanged. The administration explains the automatic window and
+shows reuse statistics without a manual lookback control.
+
 - Perform a primary discovery and a complementary gap search, even if the primary
   search is empty. Use different maritime categories, regions and local-language
   queries, without a publisher whitelist. Search priorities supplement this scope.

@@ -88,7 +88,7 @@ class MonitorTests(unittest.TestCase):
         self.engine.dispose()
 
     def enable(self, **changes):
-        return update_monitor_settings(self.factory, self.settings, {"enabled": True, **changes})
+        return update_monitor_settings(self.factory, self.settings, {"enabled": True, "maxToolCalls": 15, **changes})
 
     def count(self, model):
         with self.factory() as session:
@@ -137,12 +137,13 @@ class MonitorTests(unittest.TestCase):
         self.enable(dailyWarningUsd=0.02, scopeFocus="North Sea ports", costRates={
             "discoveryInput": 1, "discoveryOutput": 2, "verificationInput": 3,
             "verificationOutput": 4, "webCalls": 10})
-        first_client = FakeClient(response(discovery()), response({"candidates": []}), response({"candidates": []}, opened=True))
+        found = discovery()
+        first_client = FakeClient(response(found), response({"candidates": []}), response({"candidates": []}, opened=True))
         first = run_monitor_once(self.factory, self.settings, client=first_client)
         self.assertEqual(first["estimatedUsd"], 0.03082)
         self.assertIn("North Sea ports", first_client.requests[0]["input"][1]["content"])
         self.assertTrue(get_monitor_status(self.factory, self.settings)["usageToday"]["warning"])
-        second_client = FakeClient(response(discovery()), response({"candidates": []}))
+        second_client = FakeClient(response(found), response({"candidates": []}))
         second = run_monitor_once(self.factory, self.settings, client=second_client)
         self.assertEqual((second["estimatedUsd"], second["skippedLeads"], len(second_client.requests)), (0.02036, 1, 2))
         with self.factory.begin() as session:

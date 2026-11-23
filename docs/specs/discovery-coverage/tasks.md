@@ -2,6 +2,25 @@
 
 ## Current local accuracy validation
 
+- [x] Implement automatic schedule-aware windows and safe discovery checkpoints.
+- [x] Persist opened-resource/query history and stable same-lead reuse with update bypasses.
+- [x] Raise the default action allowance to 30 and maximum to 60; simplify the settings view.
+- [x] Verify migrations, repeat runs, failed passes, changed evidence and the local settings view.
+- [x] Apply the new configuration only to the finite local pilot; retain the existing cutoff.
+
+Incremental verification: 302 backend tests passed (12 opt-in checks skipped),
+49 frontend tests, four hosting checks and the production frontend build passed.
+The local browser displayed the automatic UTC range, eight-hour schedule, two-hour
+overlap and saved 30-action allowance with no lookback control. The finite pilot
+retains its original 24 November 15:32:41 UTC cutoff; main and production are unchanged.
+Two paid probes returned three unconfirmed drafts; the second recorded no repeat page
+opens but failed report-source validation. Their combined configured-rate estimate
+was $0.991935. This exposed an immediate retry of a discarded row in a mixed batch.
+The resulting 24-hour retry fix is covered by regression tests and an offline replay
+of those recorded responses: the replayed second run completed with two discovery
+requests and no repeated verification, retaining the deferred lead. This replay made
+no new paid calls and is not another live accuracy measurement.
+
 - [x] Add an exact Amsterdam-day comparison window without backdating quotas or run history.
 - [x] Seal the independently researched control before worker execution; withhold its names and URLs.
 - [x] Compare four fresh local runs using the same historical archive and fixed partial-day window.

@@ -22,7 +22,7 @@ def monitor():
     migrate(engine)
     factory = get_session_factory(engine)
     settings = Settings(enable_workers=False, enable_ai_search=True, openai_api_key="fixture-only")
-    update_monitor_settings(factory, settings, {"enabled": True})
+    update_monitor_settings(factory, settings, {"enabled": True, "maxToolCalls": 15})
     try:
         yield factory, settings
     finally:
@@ -86,6 +86,9 @@ def test_pause_after_primary_stops_gap_and_verification(monitor):
     result = run_monitor_once(factory, settings, client=client)
     assert result["status"] == "failed" and len(client.requests) == 1
     assert result["candidatesCreated"] == 0
+    assert len(result["coverage"]["deferredLeads"]) == 1
+    assert result["coverage"]["deferredLeads"][0]["sourceUrls"] == [URL_A]
+    assert result["coverage"]["discoveryCheckpointEligible"] is False
 
 
 @pytest.mark.parametrize("limit", [2, 3, 5])

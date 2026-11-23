@@ -10,3 +10,9 @@
 
 The backend retains publication authority. Search pass counts and the requested search
 scope are operational evidence, not measured recall or proof of exhaustive coverage.
+
+Incremental extension: derive a safe discovery checkpoint from persisted run audits,
+add a versioned URL/query journal and stable lead cache, integrate bounded journal
+context and reuse metrics, raise the budget range, replace the lookback form field,
+then verify checkpoint failures, downtime, update bypasses, migration repeatability
+and local two-run reuse before enabling the changes in the finite local pilot.

@@ -281,7 +281,7 @@ class AIConfig(Base):
     runs_per_day: Mapped[int] = mapped_column(Integer, default=3)
     lookback_hours: Mapped[int] = mapped_column(Integer, default=48)
     max_candidates: Mapped[int] = mapped_column(Integer, default=5)
-    max_tool_calls: Mapped[int] = mapped_column(Integer, default=15)
+    max_tool_calls: Mapped[int] = mapped_column(Integer, default=30)
     cost_rates: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     daily_warning_micros: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     scope_focus: Mapped[str] = mapped_column(String(350), default="", server_default="")
@@ -311,6 +311,17 @@ class DiscoveryCache(Base):
     __tablename__ = "ai_discovery_cache"
     fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class ResearchResource(Base):
+    __tablename__ = "ai_research_resources"
+    url_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    url: Mapped[str] = mapped_column(Text)
+    first_checked_at: Mapped[datetime] = mapped_column(DateTime)
+    last_checked_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    last_run_id: Mapped[str] = mapped_column(String(36))
+    open_count: Mapped[int] = mapped_column(Integer, default=1)
 
 
 class ProcessedUpdate(Base):

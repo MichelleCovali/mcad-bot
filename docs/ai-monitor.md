@@ -24,11 +24,20 @@ in the administrator settings. A background schedule additionally requires
 Pausing in the panel prevents new runs and is checked again immediately before each paid
 stage and before candidate storage. It cannot cancel a provider request already in flight.
 
-Settings allow **3, 4, or 6 runs per day** (intervals of 8, 6, or 4 hours), a reporting lookback
-of 1–168 hours, 1–10 candidate proposals, and 2–30 web tool calls per run. The search
-window always includes the current UTC day, even when the configured lookback is shorter.
-Defaults are
-3 runs/day, a 48-hour lookback, 5 candidates, and 15 tool calls. The schedule begins when
+Settings allow **3, 4, or 6 runs per day** (intervals of 8, 6, or 4 hours),
+1–10 discovery proposals per pass, and 2–60 web tool calls per run. New installations
+default to 3 runs/day, 5 candidates and 30 actions. Upgrades preserve existing action
+allowances; changing a local pilot does not change production settings.
+The reporting window is automatic. The first collection covers the UTC day and at
+least one scheduled interval plus overlap. Subsequent runs continue from the last
+durably recorded, non-truncated discovery pair, overlapping by 2, 1.5 or 1 hours for
+3, 4 or 6 daily runs respectively. Failed or partial discovery cannot advance the
+checkpoint. Downtime is caught up in bounded windows with at most 24 hours of progress
+per run, preserving the earliest failed initial interval. Exact comparison and replayed
+searches never advance the live checkpoint. The historical `lookbackHours` API field
+is accepted for compatibility but no longer controls continuous collection or appears
+as an editable setting.
+The schedule begins when
 enabled and due; it is interval based rather than tied to local wall-clock hours.
 Daily quotas use UTC and include manual, failed, and interrupted attempts because those
 attempts may already have incurred usage. A database lease prevents overlapping workers
@@ -61,18 +70,32 @@ Discovery runs a primary search and a complementary search for omissions. The se
 pass considers the full window even when the first returns nothing, changes query angles
 and local-language terms, and covers maritime categories and regions without chosen
 publishers. Search priorities supplement this scope. Discovery prioritises the overlap
-around the last successful run and still considers the full reporting window, so
+around the last successful discovery checkpoint and still considers the reporting window, so
 late-indexed sources can qualify. Only leads grounded in
 the discovery tool's sources reach verification. Exact repeats are screened before spending
-on the second model; a fully empty verification result can be reused for six hours for the
-same lead and configuration. A changed lead or new evidence can be verified again.
+on the second model; an empty or omitted/ineligible result can be reused for 24 hours for the
+same lead and configuration. The cache key is independent of window length; changed
+publication timestamps, material updates, source URLs, prompt versions or scope bypass
+it. Cached unresolved leads stay queued until retry rather than disappearing as the
+discovery window moves forward. A changed lead or new evidence can be verified again.
+
+A persistent 24-hour resource journal records actual completed public page opens,
+not search snippets, and supplies bounded checked URLs and recent queries to subsequent
+research stages. This guides searches toward new articles and missing origins without
+blacklisting publishers. The provider's built-in search tool still controls individual
+opens, so this is not a hard no-revisit guarantee or content-change detector. Observed
+repeat opens are counted, and journal entries never establish fresh corroboration.
 Candidate limits are shared across passes before verification. Deferred grounded leads
 are carried in a bounded run backlog. Verification batches also reserve capacity for
 a search and two opened sources per report; with the default allowance this selects
-up to three reports per batch. Selected leads omitted from a valid response stay in
+up to five reports per batch (six maximum at higher candidate/action allowances).
+Selected leads omitted from a valid response stay in
 the backlog. Larger batches receive a proportionate output allowance, capped at 18,000
 tokens. Recent unresolved drafts are rechecked after a
-six-hour cooldown, with the least recently checked selected first. Successful checks
+six-hour cooldown within a separate seven-day followup horizon, with the least recently
+checked selected first. Verification uses its own reporting range so deferred evidence
+does not age out of a newer discovery slice. Backlog consumption and saved drafts commit
+atomically. Successful checks
 refresh the same untouched draft, retain earlier evidence and do not send another alert.
 An intervening human decision is preserved. Ambiguous followup results are quarantined
 in run evidence rather than creating another draft.
@@ -137,7 +160,7 @@ container; see [CI](ci.md).
 
 Each run uses at most three Responses API requests. One third of the web-tool allowance
 is split between primary and complementary discovery, and the remainder goes to
-verification (default 3 + 2 + 10). With fewer than six allowed tool calls the second pass
+verification (default 5 + 5 + 20). With fewer than six allowed tool calls the second pass
 is budget-skipped and the run is visibly partial. Empty first-pass results still trigger
 the second pass. Output limits are 4,500 tokens per discovery and 9,000–18,000 for verification.
 Run history stores provider-reported input/output tokens, observed web-tool calls,

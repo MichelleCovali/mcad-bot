@@ -51,7 +51,7 @@ def check_history_upgrade(engine, history):
         from mcad.models import AIRun
         assert connection.scalar(select(AIRun.coverage).where(AIRun.id == "old-run")) == {}
         assert connection.scalar(select(AIRun.input_tokens).where(AIRun.id == "old-run")) == 123
-        assert {"admin_users", "admin_sessions", "telegram_feedback", "learning_prompt_versions", "incident_revisions"} <= set(inspect(connection).get_table_names())
+        assert {"admin_users", "admin_sessions", "telegram_feedback", "learning_prompt_versions", "incident_revisions", "ai_research_resources"} <= set(inspect(connection).get_table_names())
         assert connection.scalar(text("SELECT title FROM incidents WHERE id='old-incident'")) == "Existing incident"
         relationship = connection.scalar(text("SELECT relationship_type FROM candidates WHERE id='old-report'"))
         if history == "feature":
