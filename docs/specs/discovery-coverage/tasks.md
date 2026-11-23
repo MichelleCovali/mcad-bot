@@ -20,6 +20,12 @@ The resulting 24-hour retry fix is covered by regression tests and an offline re
 of those recorded responses: the replayed second run completed with two discovery
 requests and no repeated verification, retaining the deferred lead. This replay made
 no new paid calls and is not another live accuracy measurement.
+A final live continuation using that replay-upgraded history completed with two
+discovery requests, one cached lead retained/skipped, one new page open and zero
+observed repeat opens. No verification request was needed and no new draft was
+created. Its configured-rate estimate was $0.301349; all three live probes totalled
+$1.293284. This validates incremental reuse on that short interval, not worldwide
+recall, held-out discovery accuracy, or a steady-state daily/monthly cost.
 
 - [x] Add an exact Amsterdam-day comparison window without backdating quotas or run history.
 - [x] Seal the independently researched control before worker execution; withhold its names and URLs.
