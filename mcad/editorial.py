@@ -115,10 +115,16 @@ def _qualified_origins(urls, candidate=None, *, telegram=False):
             origins = set()
             for source in source_records:
                 claims, origin = source.get("supports"), source.get("independenceGroup")
+                role = source.get("evidenceRole")
+                # Legacy citations can still undergo an explicit web-curator
+                # decision. Automatic Telegram acceptance needs typed incident
+                # evidence; a profile or relayed allegation cannot be quorum.
+                role_invalid = role != "incident_evidence" and (
+                    telegram or role is not None or "sourceRoleVersion" in evidence)
                 if (source.get("contradicts") or not isinstance(claims, list) or
                         not any(isinstance(claim, str) and claim.strip() for claim in claims) or
                         source.get("openedByVerifier") is not True or
-                        not isinstance(origin, str) or not origin.strip()):
+                        not isinstance(origin, str) or not origin.strip() or role_invalid):
                     break
                 origins.add(" ".join(origin.casefold().split()))
             else:

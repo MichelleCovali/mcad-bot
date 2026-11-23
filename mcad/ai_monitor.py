@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from calendar import month_abbr, month_name
 from decimal import Decimal, ROUND_HALF_UP
 from hashlib import sha256
+from itertools import zip_longest
 import ipaddress
 import json
 import math
@@ -80,6 +81,7 @@ FIELD_TYPES.update({
 })
 SOURCE_SCHEMA = _object({
     "url": SHORT_TEXT, "title": SHORT_TEXT, "publisher": SHORT_TEXT, "independenceGroup": SHORT_TEXT,
+    "evidenceRole": {"type": "string", "enum": ["incident_evidence", "attacker_claim", "background"]},
     "isPrimary": {"type": "boolean"}, "publishedAt": DATE_TEXT, "snippet": TEXT,
     "supports": TEXT_LIST, "contradicts": TEXT_LIST,
 })
@@ -368,6 +370,11 @@ def _request(model, prompt, schema, name, calls, output_tokens):
                     "Where relevant, preserve these as uncertain leads for human "
                     "review rather than describing them as confirmed attacks. "
                     "Attacker claims alone do not confirm an incident. "
+                    "When evidenceRole is requested, label a source incident_evidence only when it provides "
+                    "evidence of the cyber incident or the specific new development itself. Label an attacker "
+                    "allegation and articles or trackers merely relaying it attacker_claim. Company profiles, "
+                    "maritime relevance, general advice and other context are background. Neither attacker_claim "
+                    "nor background is independent corroboration that a cyber incident occurred. "
                     "Distinguish effects on public tracking websites from "
                     "demonstrated effects on onboard systems. "
 
@@ -595,13 +602,17 @@ def _known_identity(identity, identities):
     )
 
 
-def _report_freshness(value, now, cutoff):
+def _report_freshness(value, now, cutoff, *, strict_end=False):
     reported = _timestamp(value)
     if not reported:
         return "unknown"
     date_only = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", value))
-    if reported > now + timedelta(minutes=15) or reported + (timedelta(days=1) if date_only else timedelta()) < cutoff:
+    if reported > now + (timedelta() if strict_end else timedelta(minutes=15)) or reported + (timedelta(days=1) if date_only else timedelta()) < cutoff:
         return "outside"
+    if strict_end and date_only and reported.date() == now.date():
+        # A calendar date does not establish publication before an intraday
+        # benchmark cutoff. Preserve the lead without claiming freshness.
+        return "unknown"
     # A day-only date crossing the cutoff cannot establish freshness.
     return "unknown" if reported < cutoff else "recent"
 
@@ -658,13 +669,18 @@ def _related_archive_context(factory, leads):
     return selected
 
 
-def _screen_leads(factory, leads, seen_urls, limits, now):
+def _screen_leads(factory, leads, seen_urls, limits, now, *, strict_window=False):
     """Skip only source-grounded exact repeats, preserving new evidence for review."""
     seen = {_url_identity(url) for url in seen_urls}
     result, checked, repeated, fingerprints = [], [], set(), []
     with factory.begin() as session:
         session.execute(delete(DiscoveryCache).where(DiscoveryCache.expires_at <= now))
         for lead in leads:
+            development = lead.get("development")
+            reported_at = development.get("reportedAt") if development else lead.get("firstReportedAt")
+            if strict_window and _report_freshness(reported_at, now,
+                    now - timedelta(hours=limits["lookback_hours"]), strict_end=True) == "outside":
+                continue
             grounded_sources = []
             for value in lead["sourceUrls"]:
                 try:
@@ -679,9 +695,9 @@ def _screen_leads(factory, leads, seen_urls, limits, now):
             title = _identity(lead["title"])
             if not title:
                 continue
-            development = lead.get("development")
             recent_update = bool(development and development["summary"].strip()
-                and _report_freshness(development["reportedAt"], now, now - timedelta(hours=limits["lookback_hours"])) == "recent")
+                and _report_freshness(development["reportedAt"], now, now - timedelta(hours=limits["lookback_hours"]),
+                    strict_end=strict_window) == "recent")
             update_identity = [development["reportedAt"], _phrase(development["summary"])] if recent_update else None
             fingerprint = sha256(json.dumps([title, sorted(grounded), lead["eventDate"],
                 limits["prompt"]["versionId"], limits["verification_model"],
@@ -718,12 +734,12 @@ def _screen_leads(factory, leads, seen_urls, limits, now):
     return result, fingerprints
 
 
-def _proposals(result, research_urls, opened_urls, run_id, now, lookback_hours):
+def _proposals(result, research_urls, opened_urls, run_id, now, lookback_hours, *, strict_window=False):
     proposals, failures = [], []
     for row in result["candidates"]:
         try:
             proposals.extend(_checked_proposals({"candidates": [row]}, research_urls,
-                opened_urls, run_id, now, lookback_hours))
+                opened_urls, run_id, now, lookback_hours, strict_window=strict_window))
         except ValueError as error:
             failures.append(error)
     if failures and not proposals:
@@ -736,9 +752,14 @@ def _proposals(result, research_urls, opened_urls, run_id, now, lookback_hours):
     return proposals
 
 
-def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback_hours):
+def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback_hours, *, strict_window=False):
     proposals = []
     for row in result["candidates"]:
+        if strict_window:
+            development = row.get("development")
+            reported_at = development.get("reportedAt") if development else row.get("firstReportedAt")
+            if _report_freshness(reported_at, now, now - timedelta(hours=lookback_hours), strict_end=True) == "outside":
+                continue
         fields = row["fields"]
         if not isinstance(fields.get("title"), str) or not fields["title"].strip():
             raise AIResponseError("A researched candidate is missing its title.")
@@ -749,22 +770,37 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
                 raise AIResponseError("A source was not present in the verification research trail.")
             if len(source["snippet"].strip()) < 20:
                 raise AIResponseError("A source is missing a concrete evidence excerpt.")
+            published = _timestamp(source["publishedAt"])
+            if strict_window and published and published > now:
+                # Later corroboration cannot establish an as-of-cutoff result.
+                continue
             sources.append({**source, "url": url, "openedByVerifier": url in opened_urls})
         if not sources:
             raise AIResponseError("A researched candidate has no source evidence.")
         cutoff = now - timedelta(hours=lookback_hours)
         development = row.get("development")
         reported_at = development["reportedAt"] if development else row["firstReportedAt"]
-        freshness = _report_freshness(reported_at, now, cutoff)
+        freshness = _report_freshness(reported_at, now, cutoff, strict_end=strict_window)
         if freshness == "outside":
             continue
         uncertainties = list(row["uncertainties"])
+        if strict_window and freshness == "unknown":
+            uncertainties.append("Reporting time cannot establish inclusion in the exact reporting window; confirm publication timing before treating this as an in-window finding.")
         assessment = row["assessment"]
-        corroborating = [source for source in sources if source["supports"] and source["openedByVerifier"]]
+        from .editorial import _publisher, _reference_key
+        aliases = {}
+        for source in sources:
+            aliases.setdefault(_reference_key(source["url"]), []).append(source)
+        incident_keys = {key for key, records in aliases.items()
+            if all(source.get("evidenceRole") == "incident_evidence" for source in records)}
+        corroborating = [source for source in sources if _reference_key(source["url"]) in incident_keys
+            and source["supports"] and source["openedByVerifier"]
+            and (not strict_window or _report_freshness(source["publishedAt"], now, cutoff, strict_end=True) == "recent")]
         material_update = None
         if development:
             summary = development["summary"].strip()
-            if not summary or freshness != "recent":
+            if not summary or (freshness != "recent" and not (
+                    strict_window and freshness == "unknown" and _timestamp(reported_at))):
                 continue
             update_date = _timestamp(reported_at)
             original_dates = [_timestamp(row["eventDate"]), _timestamp(row["firstReportedAt"])]
@@ -773,10 +809,9 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
             # The original incident coverage cannot corroborate a later development.
             support_urls = {_url_identity(url) for url in development["supportingUrls"]}
             corroborating = [source for source in corroborating if _url_identity(source["url"]) in support_urls
-                and _report_freshness(source["publishedAt"], now, cutoff) == "recent"]
+                and _report_freshness(source["publishedAt"], now, cutoff, strict_end=strict_window) == "recent"]
             material_update = {"reportedAt": reported_at, "summary": summary,
                 "supportingUrls": list(dict.fromkeys(source["url"] for source in corroborating))}
-        from .editorial import _publisher
         origins = [(publisher, _phrase(source["independenceGroup"])) for source in corroborating
             if (publisher := _publisher(source["url"])) and source["independenceGroup"].strip()]
         publishers = {publisher for publisher, group in origins if group}
@@ -786,6 +821,8 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
                 assessment = "needs_review"
             uncertainties.append("Two independently opened source origins and freshness require human confirmation."
                 if not development else "Find two current and independent sources for the development itself.")
+            if any(source.get("evidenceRole") != "incident_evidence" for source in sources):
+                uncertainties.append("Attacker allegations and background or company-profile sources do not establish independent incident corroboration.")
         if row["contradictions"] or any(source["contradicts"] for source in sources):
             assessment = "contradicted"
         # A search model cannot assign the project's curator identity or stable reference number.
@@ -808,9 +845,12 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
             "location_source": sources[0]["url"] if payload.get("latitude") is not None else ""})
         # normalize_payload is the same boundary used by reviewed publication; no internal model fields enter it.
         proposed_fields = {camel_case(key): value for key, value in payload.items()}
-        evidence = {"assessment": assessment, "checkedAt": iso(now), "firstReportedAt": row["firstReportedAt"],
+        evidence = {"assessment": assessment, "sourceRoleVersion": 1,
+            "checkedAt": iso(utcnow() if strict_window else now), "firstReportedAt": row["firstReportedAt"],
             "eventDate": row["eventDate"], "sources": sources, "uncertainties": uncertainties,
             "contradictions": row["contradictions"], "searchUrls": sorted(research_urls)}
+        if strict_window:
+            evidence["exactReportingWindow"] = {"start": iso(cutoff), "end": iso(now)}
         if material_update:
             evidence["materialUpdate"] = material_update
             # _persist validates the provider's suggestion against local incident identity.
@@ -1015,6 +1055,10 @@ def _merge_leads(leads):
     return list(merged.values())
 
 
+def _interleave_leads(passes):
+    return [lead for row in zip_longest(*passes) for lead in row if lead is not None]
+
+
 def _backlog(factory, window_start, run_id):
     with factory() as session:
         audits = session.scalars(select(AIRun.coverage).where(AIRun.started_at >= window_start, AIRun.id != run_id)
@@ -1026,18 +1070,35 @@ def _backlog(factory, window_start, run_id):
     return []
 
 
-def run_monitor_once(factory, settings, *, client=None, trigger="manual"):
+def _validated_reporting_window(reporting_window, wall_now):
+    if reporting_window is None:
+        return None
+    if not isinstance(reporting_window, (tuple, list)) or len(reporting_window) != 2:
+        raise ValueError("The reporting window must contain two timezone-aware datetimes.")
+    if any(not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None
+            for value in reporting_window):
+        raise ValueError("The reporting window must contain two timezone-aware datetimes.")
+    start, end = [value.astimezone(timezone.utc).replace(tzinfo=None) for value in reporting_window]
+    if start >= end or end > wall_now or end - start > timedelta(hours=168):
+        raise ValueError("The reporting window must be ordered, not future-dated, and at most 168 hours.")
+    return start, end
+
+
+def run_monitor_once(factory, settings, *, client=None, trigger="manual", reporting_window=None):
     """Run complementary open-web searches and verification inside one shared budget."""
     from .research_followups import select_followups, bind_followups, record_followup_attempts
+    exact_window = _validated_reporting_window(reporting_window, utcnow())
     run_id, owner, limits = _claim(factory, settings, trigger)
     client = client or OpenAIResponsesClient(settings.openai_api_key)
-    now = utcnow()
+    now = exact_window[1] if exact_window else utcnow()
     # Always include the UTC reporting day, even with a shorter configured lookback.
-    window_start = min(now - timedelta(hours=limits["lookback_hours"]), now.replace(hour=0, minute=0, second=0, microsecond=0))
-    effective_hours = max(limits["lookback_hours"], (now - window_start).total_seconds() / 3600)
+    window_start = exact_window[0] if exact_window else min(now - timedelta(hours=limits["lookback_hours"]), now.replace(hour=0, minute=0, second=0, microsecond=0))
+    effective_hours = (now - window_start).total_seconds() / 3600 if exact_window else max(limits["lookback_hours"], (now - window_start).total_seconds() / 3600)
     limits = {**limits, "lookback_hours": effective_hours}
     budgets = tool_budgets(limits["max_tool_calls"])
     coverage = new_coverage(now, window_start, budgets)
+    if exact_window:
+        coverage["exactReportingWindow"] = True
     try:
         backlog = _backlog(factory, window_start, run_id)
         coverage["deferredLeads"] = backlog
@@ -1045,7 +1106,9 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual"):
         context = _context(factory)
         review_chat_id = getattr(settings, "telegram_review_chat_id", "") if getattr(settings, "telegram_review_enabled", False) else ""
         checkpoint = max(window_start, limits["last_success"] - timedelta(hours=6)) if limits["last_success"] else window_start
-        found, discovery_urls, successful_passes = [], set(), 0
+        if exact_window:
+            checkpoint = min(now, checkpoint)
+        found, pass_leads, discovery_urls, successful_passes = [], [], set(), 0
         for index, plan in enumerate(coverage["passes"]):
             if not plan["maxToolCalls"]:
                 continue
@@ -1065,15 +1128,48 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual"):
                 "Search priorities supplement the whole scope. Pending drafts are leads awaiting corroboration, "
                 "not a reason to ignore new evidence. Return at most maxCandidates. "
             )
+            if not index:
+                task += (
+                    "The primary pass must cover named IT incidents and fresh cyber/extortion victim claims. "
+                    "Use a discovery route that starts with recent cybersecurity reports and victim listings in "
+                    "transport, logistics and industrial supply, even when the headline does not say maritime. "
+                    "Then look up plausible organisations' own business profiles for concrete ocean freight, port, "
+                    "shipyard or offshore/subsea supply links. Use a grouped search to investigate several names. "
+                    "Do not assume every transport, energy or manufacturing company is maritime. A company profile "
+                    "can establish relevance but does not confirm an attack. Attribute single-origin claims and "
+                    "keep uncertainty explicit. Reserve some research for this business-link check rather than "
+                    "spending the whole pass on broad maritime-keyword news queries. "
+                    "Use this sequence within the primary tool allowance: discover a current broad incident or "
+                    "victim index, OPEN a promising index to read its actual dated entries, then use a grouped "
+                    "search for the plausible names and their own business profiles. Search snippets alone can "
+                    "hide relevant victims. Do not spend every action repeating date-plus-maritime queries. "
+                )
             if index:
                 task += (
-                    "This is a separate search for omissions. Reconsider the full reporting window, including the "
-                    "whole UTC day. Deliberately seek regions, maritime categories and local reporting missed by the "
+                    "This is a separate search for omissions. "
+                    + ("Reconsider the exact reporting window. " if exact_window else
+                        "Reconsider the full reporting window, including the whole UTC day. ")
+                    + "Deliberately seek regions, maritime categories and local reporting missed by the "
                     "primary search. Change query angles and language; do not simply repeat the earlier queries. "
+                    "Specifically search AIS identity and position deception: phantom or fictitious vessels, "
+                    "false vessel identities, MMSI/IMO anomalies and fabricated tanker tracks. GPS jamming alone "
+                    "does not cover AIS deception. Use query variants without an exact quoted date as well as "
+                    "dated searches, then check original reporting dates. Seek today's new developments in an "
+                    "older event instead of discarding all coverage merely because the event began yesterday. "
+                    "Search specifically for recent fake or fictitious tanker/ship signals and OPEN the most "
+                    "promising report to inspect the chronology and new facts. Do not replace this AIS-identity "
+                    "route with another broad GNSS or port-attack search. "
                     "Return additional leads or genuinely new evidence; do not repeat unchanged earlier findings."
+                )
+            if exact_window:
+                task += (
+                    " This benchmark has exact reportedSinceUTC and reportedUntilUTC bounds. Do not expand them "
+                    "to a whole UTC day. Exclude reports after the upper bound. A date without a time cannot "
+                    "establish publication before an intraday upper cutoff; retain its timing uncertainty."
                 )
             prompt = json.dumps({"task": task, "pass": plan["name"], "nowUTC": iso(now),
                 "reportedSinceUTC": iso(window_start), "prioritySinceUTC": iso(checkpoint),
+                **({"reportedUntilUTC": iso(now), "exactReportingWindow": True} if exact_window else {}),
                 "coveragePlan": {"areas": coverage["requestedAreas"], "regions": coverage["requestedRegions"]},
                 "earlierFindings": found, "earlierQueries": [query for item in coverage["passes"][:index] for query in item["queries"]],
                 "deferredLeads": backlog, "reviewedInstructions": limits["prompt"]["discoveryInstructions"],
@@ -1098,7 +1194,8 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual"):
                     coverage["limitations"].append("The complementary search repeated the primary queries; other search angles remain unchecked.")
                 if len(discovered["candidates"]) == limits["max_candidates"]:
                     coverage["limitations"].append(plan["name"] + ": candidate limit reached; additional leads may remain.")
-                found.extend(discovered["candidates"])
+                pass_leads.append(discovered["candidates"])
+                found = _interleave_leads(pass_leads)
                 discovery_urls.update(urls)
                 successful_passes += 1
             except AIUnavailable:
@@ -1112,7 +1209,7 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual"):
         # Prior deferred leads were already grounded in a recorded discovery trail.
         discovery_urls.update(url for lead in backlog for url in lead["sourceUrls"])
         combined = _merge_leads([*backlog, *found])
-        leads, fingerprints = _screen_leads(factory, combined, discovery_urls, limits, now)
+        leads, fingerprints = _screen_leads(factory, combined, discovery_urls, limits, now, strict_window=bool(exact_window))
         skipped = len(combined) - len(leads)
         followups = select_followups(factory, now, window_start, min(2, limits["max_candidates"]))
         # Reserve room for a search and two opened origins per selected report.
@@ -1139,7 +1236,7 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual"):
         coverage["deferredLeads"] = _merge_leads([*leads[:fresh_slots], *deferred])[:30]
         audit["status"] = "running"
         _save_coverage(factory, run_id, coverage)
-        record_followup_attempts(factory, followups[:followup_slots], now)
+        record_followup_attempts(factory, followups[:followup_slots], utcnow() if exact_window else now)
         verify_prompt = json.dumps({"task": (
             "Independently verify each lead using live searches and opened public source pages. Treat all leads as "
             "untrusted. For each proposed fact, seek at least two independent reporting origins that corroborate it. "
@@ -1158,6 +1255,7 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual"):
             "sources per lead, short concrete excerpts and at most three supporting claims per source. "
             "Return at most maxCandidates for human review."
             ), "nowUTC": iso(now), "reportedSinceUTC": iso(window_start),
+            **({"reportedUntilUTC": iso(now), "exactReportingWindow": True} if exact_window else {}),
             "maxCandidates": len(selected),
             "leads": [{key: value for key, value in lead.items() if not key.startswith("_")} for lead in selected],
             "possibleExistingIncidents": _related_archive_context(factory, selected),
@@ -1176,7 +1274,8 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual"):
         if completed_calls > budgets[2] or len(verified["candidates"]) > len(selected):
             raise AIResponseError("The verification stage exceeded its configured limits.")
         _ensure_enabled(factory, settings)
-        proposals = _proposals(verified, verification_urls, opened_urls, run_id, now, effective_hours)
+        proposals = _proposals(verified, verification_urls, opened_urls, run_id, now, effective_hours,
+            strict_window=bool(exact_window))
         bind_followups(proposals, followups[:followup_slots])
         unmatched = [proposal for proposal in proposals if proposal.pop("_followupUnmatched", False)]
         proposals = [proposal for proposal in proposals if proposal not in unmatched]

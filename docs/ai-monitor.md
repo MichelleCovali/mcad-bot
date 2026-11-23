@@ -85,6 +85,12 @@ story from the same origin, missing freshness, or search snippets alone remains
 `needs_review`. Conflicting claims are labelled `contradicted`. Known old reports are
 excluded. Source independence and quoted claims still require human judgement: an
 opened URL proves the research trail, not that every model claim is correct.
+New verification responses classify each source as `incident_evidence`, `attacker_claim`,
+or `background`. Only incident evidence can corroborate the cyber event. An operator's
+profile can prove maritime relevance but is not another attack confirmation. Claim
+relays remain claims even when many sites repeat them. Conflicting roles for canonical
+URL aliases fail closed. Existing untyped evidence can still receive explicit web-curator
+review, but cannot enable one-click Telegram acceptance.
 Each report is validated separately: one invalid report does not discard valid reports
 in the same response. Excluded reports produce a batch warning on retained evidence.
 English month names are normalized without inventing day-level precision. A completed
@@ -157,6 +163,13 @@ Legacy runs without coverage records are not counted as completed sweeps. Migrat
 adds separate JSON coverage storage without changing usage history or enabling AI.
 No search status claims that every maritime incident on the open web has been captured.
 See the [agreed discovery scope and verification plan](specs/discovery-coverage/spec.md).
+
+The local Python runner accepts an optional exact, timezone-aware `reporting_window`
+for controlled comparisons. It rejects future, reversed or over-seven-day windows
+before claiming a paid run; quotas and run timestamps still use actual wall time.
+Explicit comparisons do not expand to a UTC day, and precise post-cutoff sources are
+excluded. Cutoff-day sources with no publication time remain uncertain. The web/API
+settings routes and default scheduling are unchanged. See the [local benchmark method](specs/discovery-coverage/local-benchmark.md).
 
 Automated tests inject synthetic Responses payloads and block external HTTP. They cover
 the independent switches, schedule and quota, overlapping calls, pausing at a paid

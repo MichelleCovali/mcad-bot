@@ -28,6 +28,7 @@ URL_B = "https://independent-report.example.net/incident"
 
 def source(url, group):
     return {"url": url, "title": "Synthetic source", "publisher": group,
+        "evidenceRole": "incident_evidence",
         "independenceGroup": group, "isPrimary": group == "authority",
         "publishedAt": iso(utcnow() - timedelta(hours=1)),
         "snippet": "Synthetic source excerpt confirming the fictional port outage.",

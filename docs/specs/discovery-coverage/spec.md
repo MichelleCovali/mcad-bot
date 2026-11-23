@@ -23,6 +23,9 @@ systems. Ordinary fires, collisions and piracy without this component remain out
   the same statement count once. One-source leads remain unconfirmed. Publication and
   changes to published facts require independent-source confirmation; adding a citation
   alone must not imply newly confirmed facts.
+- Classify source roles explicitly. Company profiles, background and relayed attacker
+  claims do not count as corroboration of the cyber incident. Legacy unknown roles need
+  web-curator review and cannot enable Telegram acceptance.
 - Record actual windows, returned search queries, pass outcomes, unresolved verification
   and limitations. Daily reporting explicitly uses UTC, matching existing quotas.
   A completed search is an attempt, never a guarantee that every world event was found.

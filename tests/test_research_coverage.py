@@ -197,3 +197,21 @@ def test_verifier_batch_reserves_room_for_corroboration_and_retains_omitted_lead
     assert len(prompt["leads"]) == prompt["maxCandidates"] == 3
     assert result["coverage"]["verification"]["leadsDeferred"] == 4
     assert len(result["coverage"]["deferredLeads"]) == 4
+
+
+def test_verification_capacity_does_not_starve_complementary_search_results(monitor):
+    factory, settings = monitor
+    primary = discovery()
+    for index in range(1, 3):
+        primary["candidates"].append({**primary["candidates"][0], "title": f"Other port {index}",
+            "sourceUrls": [URL_A + f"?case={index}"]})
+    gap = discovery()
+    gap["candidates"][0].update(title="Fictional AIS identity anomaly", sourceUrls=[URL_B])
+    first = search(primary)
+    first["output"][0]["action"]["sources"] += [{"url": row["sourceUrls"][0]} for row in primary["candidates"][1:]]
+    client = FakeClient(first, search(gap, "vessel AIS identity anomalies"), response(verification(), opened=True))
+    result = run_monitor_once(factory, settings, client=client)
+    selected = json.loads(client.requests[2]["input"][1]["content"])["leads"]
+    assert len(selected) == 3
+    assert any(lead["title"] == "Fictional AIS identity anomaly" for lead in selected)
+    assert result["coverage"]["verification"]["leadsDeferred"] >= 1

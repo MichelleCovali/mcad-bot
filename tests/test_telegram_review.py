@@ -50,6 +50,7 @@ def prepare(factory, *, references=(FIRST, SECOND), suggested_id=None, review_ch
     title = "Fictional incident at the test port"
     summary = "A disruption affected the test port's cargo booking system."
     evidence = {"sources": [{"url": url, "independenceGroup": f"origin-{index}", "openedByVerifier": True,
+                              "evidenceRole": "incident_evidence",
                               "supports": ["Temporary outage"], "contradicts": []}
                              for index, url in enumerate(references)]}
     if suggested_id:
