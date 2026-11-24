@@ -69,6 +69,31 @@ def new_run(session):
     return run.id
 
 
+def test_recheck_keeps_omitted_evidence_without_claiming_a_fresh_open(factory):
+    old_checked = iso(NOW - timedelta(hours=8))
+    identifier = add_candidate(factory, evidence={"eventDate": "2026-11-22",
+        "firstReportedAt": iso(NOW - timedelta(hours=12)), "checkedAt": old_checked,
+        "sourceRoleVersion": 1, "sources": [{"url": FIRST, "snippet": "The earlier original excerpt.",
+            "evidenceRole": "incident_evidence", "independenceGroup": "authority",
+            "openedByVerifier": True, "checkedAt": old_checked, "supports": ["Reported outage"], "contradicts": []}]})
+    followups = selected(factory)
+    incoming = proposal(evidence={"eventDate": "2026-11-22", "firstReportedAt": iso(NOW - timedelta(hours=12)),
+        "sourceRoleVersion": 1, "sources": [{"url": SECOND, "evidenceRole": "incident_evidence",
+            "independenceGroup": "newsroom", "openedByVerifier": False,
+            "supports": ["Reported outage"], "contradicts": []}]})
+    bind_followups([incoming], followups)
+    with factory.begin() as session:
+        assert persist_followup(session, incoming, new_run(session), NOW) == "updated"
+    with factory() as session:
+        row = session.get(Candidate, identifier)
+        kept = next(source for source in row.evidence["sources"] if source["url"] == FIRST)
+        assert kept["snippet"] == "The earlier original excerpt."
+        assert kept["checkedAt"] == old_checked
+        assert row.proposed_fields["sourceUrl"] == FIRST
+        assert {FIRST, SECOND}.issubset(row.proposed_fields["referenceUrls"])
+        assert row.verification_status == "needs_review"
+
+
 def test_selects_recent_unresolved_drafts_and_flags_unknown_freshness(factory):
     identifier = add_candidate(factory, evidence={"checkedAt": iso(NOW - timedelta(hours=8)),
         "eventDate": None, "firstReportedAt": None, "sources": [{"url": FIRST}]})

@@ -145,7 +145,8 @@ def select_followups(factory, now, window_start, limit):
             development = evidence.get("materialUpdate")
             if isinstance(development, dict):
                 development = {"reportedAt": development.get("reportedAt"),
-                               "summary": development.get("summary", "")}
+                               "summary": development.get("summary", ""),
+                               "kind": development.get("kind", "material_update")}
             else:
                 development = None
             summary = (candidate.summary or "")[:11000]
@@ -251,6 +252,32 @@ def persist_followup(session, proposal, run_id, now):
         "previousVerificationStatus": candidate.verification_status,
         "previousFields": deepcopy(candidate.proposed_fields or {}), "previousEvidence": previous})
     evidence = deepcopy(proposal["evidence"])
+    from .research_updates import merge_retained_sources
+    evidence["sources"] = merge_retained_sources(previous.get("sources", []),
+        evidence.get("sources", []), _iso(now), run_id=run_id)
+    # A recheck cannot silently remove a previous citation from the active report.
+    fields = deepcopy(proposal["proposed_fields"])
+    urls, keys = [], set()
+    for value in [candidate.source_url, *(candidate.proposed_fields or {}).get("referenceUrls", []),
+            *fields.get("referenceUrls", [])]:
+        key = _url_key(value)
+        if key and key not in keys:
+            urls.append(value)
+            keys.add(key)
+    fields["referenceUrls"] = urls
+    fields["sourceUrl"] = candidate.source_url
+    structured = list((candidate.proposed_fields or {}).get("sources", []))
+    structured_keys = {_url_key(source.get("url")) for source in structured if isinstance(source, dict)}
+    for source in fields.get("sources", []):
+        if isinstance(source, dict) and (key := _url_key(source.get("url"))) and key not in structured_keys:
+            structured.append(deepcopy(source))
+            structured_keys.add(key)
+    fields["sources"] = structured
+    contradictions = [*previous.get("contradictions", []), *evidence.get("contradictions", [])]
+    evidence["contradictions"] = list(dict.fromkeys(contradictions))
+    if evidence["contradictions"] or any(source.get("contradicts") or source.get("evidenceConflict") for source in evidence["sources"]):
+        proposal["verification_status"] = "contradicted"
+        evidence["assessment"] = "contradicted"
     for key in RELATIONSHIP_EVIDENCE:
         evidence.pop(key, None)
         if key in previous:
@@ -259,9 +286,16 @@ def persist_followup(session, proposal, run_id, now):
     evidence.update(researchRechecks=history, recheckAttemptAt=_iso(now), checkedAt=_iso(now))
     candidate.title = proposal["title"]
     candidate.summary = proposal.get("summary") or ""
-    candidate.proposed_fields = deepcopy(proposal["proposed_fields"])
+    candidate.proposed_fields = fields
     candidate.evidence = evidence
     candidate.verification_status = proposal["verification_status"]
+    if evidence.get("sourceRoleVersion") and candidate.verification_status == "supported":
+        from .editorial import _origin_count
+        if _origin_count(urls, candidate) < 2:
+            candidate.verification_status = "needs_review"
+            candidate.evidence = {**evidence, "assessment": "needs_review", "uncertainties": [
+                *evidence.get("uncertainties", []),
+                "Retained source observations still require two independently qualified origins."]}
     candidate.ai_run_id = run_id
     # Keep primary source identity, relationship decisions, first_seen_at and all
     # notification rows. No alert is queued for this refreshed pending report.

@@ -2,6 +2,26 @@
 
 ## Current local accuracy validation
 
+- [x] Match recorded real developments to seeded original incidents with changed headlines and partial dates.
+- [x] Retain new independent sources when facts are unchanged, with safe pending-report refresh.
+- [x] Preserve reviewed development history for subsequent searches and suppress tracking-only source additions.
+- [x] Verify the full update transaction, retained old sources, repeat research and no duplicate public alert.
+- [x] Record the limits of the replay/live evidence; leave main and production unchanged and the expired pilot paused.
+
+24 November update verification: 352 backend tests passed (12 opt-in checks skipped),
+51 frontend tests, four hosting checks and the production build passed. Recorded
+Responses from the real Equinor and Khat Shekan searches now link to their two clearly
+seeded original records in an isolated archive. A one-origin factual change was blocked;
+a source-only addition kept published facts and original excerpts, recorded one revision
+and rejected repeated acceptance. This replay used no new paid requests and establishes
+linkage against prepared originals, not new live two-origin corroboration.
+
+A separate synthetic local browser journey signed in, selected the suggested target,
+left every factual field unselected, added one new citation and applied the update.
+The saved record retained its identifier, title and summary, displayed both references,
+and had exactly one revision and zero publication alerts. Its preview server was stopped
+after verification; workers, OpenAI and Telegram were disabled throughout.
+
 - [x] Implement automatic schedule-aware windows and safe discovery checkpoints.
 - [x] Persist opened-resource/query history and stable same-lead reuse with update bypasses.
 - [x] Raise the default action allowance to 30 and maximum to 60; simplify the settings view.

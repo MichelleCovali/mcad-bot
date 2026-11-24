@@ -58,7 +58,8 @@ DATE_TEXT = {"type": ["string", "null"], "maxLength": 40}
 
 
 def _development_schema(**additional_fields):
-    schema = _object({"reportedAt": DATE_TEXT, "summary": SHORT_TEXT, **additional_fields})
+    schema = _object({"reportedAt": DATE_TEXT, "summary": SHORT_TEXT,
+        "kind": {"type": "string", "enum": ["material_update", "source_update"]}, **additional_fields})
     schema["type"] = ["object", "null"]
     return schema
 
@@ -340,6 +341,12 @@ def _response_result(response, schema):
         result = json.loads("".join(texts))
     except (TypeError, json.JSONDecodeError):
         raise AIResponseError("The model did not return the required structured result.") from None
+    # Read old saved Responses conservatively; old developments always meant
+    # factual updates and cannot gain source-only privileges through migration.
+    if schema is DISCOVERY_SCHEMA or schema is VERIFICATION_SCHEMA:
+        for row in result.get("candidates", []) if isinstance(result, dict) and isinstance(result.get("candidates"), list) else []:
+            if isinstance(row, dict) and isinstance(row.get("development"), dict):
+                row["development"].setdefault("kind", "material_update")
     _validate(result, schema)
     if result["candidates"] and not urls:
         raise AIResponseError("The response did not provide traceable web research.")
@@ -707,7 +714,7 @@ def _screen_leads(factory, leads, seen_urls, limits, now, *, strict_window=False
             recent_update = bool(development and development["summary"].strip()
                 and _report_freshness(development["reportedAt"], now, now - timedelta(hours=limits["lookback_hours"]),
                     strict_end=strict_window) == "recent")
-            update_identity = [development["reportedAt"], _phrase(development["summary"])] if development else None
+            update_identity = [development.get("kind", "material_update"), development["reportedAt"], _phrase(development["summary"])] if development else None
             fingerprint = sha256(json.dumps([title, sorted(grounded), lead["eventDate"],
                 lead.get("firstReportedAt"),
                 limits["prompt"]["versionId"], limits["verification_model"],
@@ -732,6 +739,25 @@ def _screen_leads(factory, leads, seen_urls, limits, now, *, strict_window=False
             timestamp = _timestamp((evidence or {}).get("eventDate"))
             known.setdefault((_identity(title), _url_identity(url)), []).append(
                 (timestamp.date() if timestamp else None, (fields or {}).get("year")))
+        # Additional references remain known after the first research alert; a
+        # citation must not be repeatedly verified just because it isn't primary.
+        from .research_followups import _url_key
+        requested = {}
+        for url in originals:
+            requested.setdefault(_url_key(url), set()).add(_url_identity(url))
+        for row in session.execute(select(Incident.title, Incident.date_start, Incident.year, IncidentSource.url)
+                .join(IncidentSource, IncidentSource.incident_id == Incident.id)):
+            for alias in requested.get(_url_key(row.url), ()):
+                known.setdefault((_identity(row.title), alias), []).append((row.date_start, row.year))
+        for candidate in session.scalars(select(Candidate)):
+            evidence, fields = candidate.evidence or {}, candidate.proposed_fields or {}
+            timestamp = _timestamp(evidence.get("eventDate"))
+            references = [candidate.source_url, *fields.get("referenceUrls", [])]
+            references.extend(source.get("url") for source in evidence.get("sources", []) if isinstance(source, dict))
+            for url in references:
+                for alias in requested.get(_url_key(url), ()):
+                    known.setdefault((_identity(candidate.title), alias), []).append(
+                        (timestamp.date() if timestamp else None, fields.get("year")))
         for lead, title, urls, fingerprint, recent_update in checked:
             event = _timestamp(lead["eventDate"])
             # A reused title and live article URL can describe a later event.
@@ -831,6 +857,7 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
             corroborating = [source for source in corroborating if _url_identity(source["url"]) in support_urls
                 and _report_freshness(source["publishedAt"], now, cutoff, strict_end=strict_window) == "recent"]
             material_update = {"reportedAt": reported_at, "summary": summary,
+                "kind": development.get("kind", "material_update"),
                 "supportingUrls": list(dict.fromkeys(source["url"] for source in corroborating))}
         origins = [(publisher, _phrase(source["independenceGroup"])) for source in corroborating
             if (publisher := _publisher(source["url"])) and source["independenceGroup"].strip()]
@@ -873,6 +900,8 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
             evidence["exactReportingWindow"] = {"start": iso(cutoff), "end": iso(now)}
         if material_update:
             evidence["materialUpdate"] = material_update
+            if material_update.get("kind") == "source_update":
+                evidence["sourceOnlyUpdate"] = True
             # _persist validates the provider's suggestion against local incident identity.
             evidence["proposedRelatedIncidentId"] = development.get("relatedIncidentId")
         proposals.append({"source_url": sources[0]["url"], "title": payload["title"],
@@ -883,14 +912,21 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
 
 
 def _match_development(proposal, archives, citations):
+    from .research_followups import _url_key
     fields = proposal["proposed_fields"]
     evidence = proposal["evidence"]
     event = _timestamp(evidence.get("eventDate"))
-    year = event.year if event else fields.get("year")
-    month = str(event.month) if event else fields.get("month")
+    reported = _timestamp(evidence.get("firstReportedAt"))
+    year = event.year if event else fields.get("year") or (reported.year if reported else None)
+    month = str(event.month) if event else fields.get("month") or (str(reported.month) if reported else None)
     victim = _phrase(fields.get("victimIdentity"))
     title = _phrase(proposal["title"])
-    proposed_urls = {_url_identity(url) for url in fields["referenceUrls"]}
+    # A shared company profile is not evidence that two attacks are the same event.
+    records = evidence.get("sources") or []
+    incident_urls = [source.get("url") for source in records if isinstance(source, dict)
+        and (source.get("evidenceRole") == "incident_evidence" or (
+            "sourceRoleVersion" not in evidence and source.get("evidenceRole") is None))]
+    proposed_urls = {key for url in (incident_urls if records else fields["referenceUrls"]) if (key := _url_key(url))}
     direct, dated = [], []
     for row in archives:
         stored_date = row.date_start if row.date_precision == "day" else None
@@ -900,20 +936,24 @@ def _match_development(proposal, archives, citations):
             continue
         if event and stored_date and stored_date != event.date():
             continue
-        if month and stored_month and month != stored_month and row.date_precision in {"month", "day"}:
+        if month and stored_month and month != stored_month:
             continue
         same_title = title == _phrase(row.title)
         same_victim = bool(victim and victim == _phrase(row.victim_identity))
-        same_timing = bool(year and stored_year == year and month and stored_month == month)
-        linked = any(_url_identity(url) in proposed_urls for url in citations[row.id])
-        if linked and (same_title or (same_victim and same_timing)):
+        if victim and _phrase(row.victim_identity) and not same_victim:
+            continue
+        same_timing = bool(year and stored_year == year and (
+            not month or not stored_month or stored_month == month))
+        same_day = bool(event and stored_date == event.date())
+        linked = any(_url_key(url) in proposed_urls for url in citations[row.id])
+        if linked and (same_title or (same_victim and same_timing) or same_day):
             direct.append(row)
-        elif same_title and same_victim and same_timing:
+        elif same_victim and same_timing and (same_title or same_day):
             dated.append(row)
     if len(direct) == 1 and not any(row.id != direct[0].id for row in dated):
         return direct[0], "The archived report shares an original source and matching incident details."
     if not direct and len(dated) == 1 and evidence.get("proposedRelatedIncidentId") == dated[0].id:
-        return dated[0], "The archived title, affected organisation and date match the research."
+        return dated[0], "The affected organisation and compatible event date identify the archived incident selected from context."
     return None, None
 
 
@@ -932,7 +972,8 @@ def _known_development(session, summary, update_key, prior_facts, existing):
     return False
 
 
-def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), review_chat_id="", final_coverage=None):
+def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), review_chat_id="", final_coverage=None, pending_snapshots=None):
+    pending_snapshots = dict(pending_snapshots) if pending_snapshots is not None else None
     with factory.begin() as session:
         for fingerprint in negative_cache:
             _insert_ignore(session, DiscoveryCache, {"fingerprint": fingerprint,
@@ -960,9 +1001,9 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
         identities.update((_identity(candidate.title), (candidate.proposed_fields or {}).get("year")) for candidate in candidates)
         archives, citations = _archive_index(session) if any(
             proposal.get("evidence", {}).get("materialUpdate") for proposal in proposals) else ([], {})
-        created, refreshed, stale_followups = 0, 0, 0
+        created, refreshed, stale_followups, protected_evidence = 0, 0, 0, []
         for proposal in proposals:
-            from .research_followups import persist_followup
+            from .research_followups import persist_followup, _snapshot
             followup = persist_followup(session, proposal, run_id, utcnow())
             if followup != "not_followup":
                 refreshed += followup == "updated"
@@ -970,6 +1011,20 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
                 if followup == "updated":
                     existing_urls.update(_url_identity(url) for url in proposal["proposed_fields"].get("referenceUrls", []))
                     identities.add((_identity(proposal["title"]), proposal["proposed_fields"].get("year")))
+                    if pending_snapshots is not None:
+                        current = session.get(Candidate, proposal["_followupCandidateId"])
+                        pending_snapshots[current.id] = _snapshot(current)
+                continue
+            from .research_updates import refresh_pending_sources
+            refreshed_source, pending_id = refresh_pending_sources(session, proposal, run_id, utcnow(), pending_snapshots)
+            if refreshed_source != "not_match":
+                refreshed += refreshed_source == "updated"
+                if refreshed_source == "updated" and pending_snapshots is not None:
+                    pending_snapshots[pending_id] = _snapshot(session.get(Candidate, pending_id))
+                if refreshed_source == "protected":
+                    protected_evidence.append({"candidateId": pending_id, "title": proposal["title"],
+                        "sources": proposal.get("evidence", {}).get("sources", []),
+                        "reason": "Pending report changed, was reviewed, or has an ambiguous identity; evidence was retained without overwriting it."})
                 continue
             identity = (_identity(proposal["title"]), proposal["proposed_fields"].get("year"))
             references = proposal["proposed_fields"]["referenceUrls"]
@@ -991,8 +1046,14 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
                     _require_identity_review(proposal, evidence, evidence["matchReason"])
                 summary = _phrase(development["summary"])
                 update_key = _development_identity(evidence, identity)
-                if not summary or _known_development(session, summary, update_key, prior_developments, target):
+                known_facts = _known_development(session, summary, update_key, prior_developments, target)
+                from .research_followups import _url_key
+                old_references = {_url_key(url) for url in citations.get(target.id, [])} if target else set()
+                if not summary or (known_facts and not (target and {_url_key(url) for url in references} - old_references)):
                     continue
+                if known_facts:
+                    evidence["sourceOnlyUpdate"] = True
+                    evidence["materialUpdate"] = {**development, "kind": "source_update"}
                 prioritized = list(dict.fromkeys([*development["supportingUrls"], *references]))
                 unused_urls = [url for url in prioritized if _url_identity(url) not in primary_candidate_urls]
                 if not unused_urls:
@@ -1034,6 +1095,8 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
             identities.add(identity)
             existing_urls.update(urls)
             primary_candidate_urls.add(_url_identity(candidate.source_url))
+            if pending_snapshots is not None:
+                pending_snapshots[candidate.id] = _snapshot(candidate)
             created += 1
         run = session.get(AIRun, run_id)
         if final_coverage is not None:
@@ -1045,6 +1108,10 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
         if run.coverage:
             coverage = dict(run.coverage)
             coverage["verification"] = {**coverage["verification"], "updatedReports": refreshed}
+            if protected_evidence:
+                coverage["unappliedEvidenceUpdates"] = protected_evidence
+                coverage["limitations"] = [*coverage["limitations"],
+                    "New evidence could not safely replace a changed or reviewed pending report; inspect retained source updates."]
             if stale_followups:
                 coverage["limitations"] = [*coverage["limitations"],
                     "A followup changed during verification; the newer review state was preserved."]
@@ -1070,7 +1137,7 @@ def _merge_leads(leads):
     for lead in leads:
         development = lead.get("development") or {}
         key = (_identity(lead["title"]), lead.get("eventDate"),
-            development.get("reportedAt"), _phrase(development.get("summary")))
+            development.get("kind", "material_update"), development.get("reportedAt"), _phrase(development.get("summary")))
         if key not in merged:
             merged[key] = {**lead, "sourceUrls": list(lead["sourceUrls"])}
         else:
@@ -1157,6 +1224,8 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
         coverage["deferredLeads"] = backlog
         _save_coverage(factory, run_id, coverage)
         context = _context(factory)
+        from .research_updates import pending_snapshots as capture_pending_snapshots, pending_evidence_context
+        pending_before_research = capture_pending_snapshots(factory)
         review_chat_id = getattr(settings, "telegram_review_chat_id", "") if getattr(settings, "telegram_review_enabled", False) else ""
         checkpoint = max(window_start, min(now, automatic["checkpoint"])) if automatic["checkpoint"] and not exact_window else window_start
         found, pass_leads, discovery_urls, successful_passes = [], [], set(), 0
@@ -1174,8 +1243,11 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
                 "or limiting publishers. Use several complementary targeted queries, including local-language terms. "
                 "Prefer first-hand operator/authority statements and independent original reporting. Return plausible "
                 "named leads even with one original source; the next stage must seek two independent sources. "
-                "Preserve eventDate and firstReportedAt. For a material development in an older incident, put only "
-                "the new facts and their reporting date in development. A recent repost alone is not new. "
+                "Preserve original eventDate and firstReportedAt. For new facts in an older incident use "
+                "development.kind material_update with the new reporting date. A genuinely new independent "
+                "confirmation without changed incident facts uses development.kind source_update, the new "
+                "source publication date and a description of what it corroborates. Do not reset the original "
+                "incident dates to make a source addition appear new. A copied repost alone is not new. "
                 "Search priorities supplement the whole scope. Pending drafts are leads awaiting corroboration, "
                 "not a reason to ignore new evidence. Return at most maxCandidates. "
                 "Use checkedResources as a page-read journal: avoid opening those same articles again during "
@@ -1290,6 +1362,13 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
         skipped = len(combined) - len(leads)
         followup_start = window_start if exact_window else wall_now - timedelta(days=7)
         followups = [] if automatic["mode"] == "catchup" and not exact_window else select_followups(factory, now, followup_start, min(2, limits["max_candidates"]))
+        # Newly found evidence already schedules this report; don't ask the
+        # verifier to research the same pending event twice in a single batch.
+        from .research_followups import _url_key
+        followups = [entry for entry in followups if not any(
+            _identity(lead["title"]) == _identity(entry["title"])
+            and {_url_key(url) for url in lead["sourceUrls"]}.intersection(_url_key(url) for url in entry["sourceUrls"])
+            for lead in leads)]
         # Reserve room for a search and two opened origins per selected report.
         capacity = min(6, limits["max_candidates"], max(1, budgets[2] // 3))
         followup_slots = min(len(followups), (1 if capacity > 1 else 0) if leads else capacity)
@@ -1312,7 +1391,7 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             audit["status"] = "not_needed"
             _ensure_enabled(factory, settings)
             _save_coverage(factory, run_id, coverage)
-            return _persist(factory, run_id, [], skipped_leads=skipped)
+            return _persist(factory, run_id, [], skipped_leads=skipped, pending_snapshots=pending_before_research)
         _ensure_enabled(factory, settings)
         # Keep selected new leads recoverable if a provider request or validation fails.
         coverage["deferredLeads"] = _merge_leads([*held, *leads[:fresh_slots], *deferred])[:30]
@@ -1346,7 +1425,12 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             "Compare possibleExistingIncidents with both knownSummary and knownDevelopments. Suggest a relatedIncidentId "
             "only for the same event found in that context. For a development preserve original firstReportedAt and "
             "eventDate, placing new facts, recent date and sources corroborating those new facts in development. "
-            "Use development null for a new event; exclude reposts with no new facts. Unknown MCAD fields stay null. "
+            "Use development null for a new event. Use kind source_update for a newly published independent "
+            "source confirming known facts, preserving original incident dates and avoiding invented new "
+            "impacts. Use kind material_update only for changed facts. Exclude copied reposts. "
+            "Compare pendingEvidence with your new sources: retain established reporting-origin identities, "
+            "seek genuinely missing corroboration, and keep the original pending title when supplying more "
+            "evidence for that same event. Unknown MCAD fields stay null. "
             "Do not invent dates, coordinates, curator QA or reference numbers. Keep the report concise: at most four "
             "sources per lead, short concrete excerpts and at most three supporting claims per source. "
             "Return at most maxCandidates for human review."
@@ -1361,6 +1445,7 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             "maxCandidates": len(selected),
             "leads": [{key: value for key, value in lead.items() if not key.startswith("_")} for lead in selected],
             "possibleExistingIncidents": _related_archive_context(factory, selected),
+            "pendingEvidence": pending_evidence_context(factory, selected),
             "reviewedInstructions": limits["prompt"]["verificationInstructions"],
             "reviewerFeedback": context["reviewerFeedback"]}, ensure_ascii=False)
         _ensure_enabled(factory, settings)
@@ -1401,7 +1486,7 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
         retry_cache = [fingerprint for lead, fingerprint in zip(leads[:fresh_slots], fingerprints[:fresh_slots])
             if _identity(lead["title"]) in unreturned_titles]
         return _persist(factory, run_id, proposals, skipped_leads=skipped, review_chat_id=review_chat_id,
-            negative_cache=retry_cache, final_coverage=final_coverage)
+            negative_cache=retry_cache, final_coverage=final_coverage, pending_snapshots=pending_before_research)
     except Exception as error:
         message = str(error) if isinstance(error, (AIResponseError, AIUnavailable)) else "The AI research run failed validation or could not be completed."
         for plan in coverage["passes"]:

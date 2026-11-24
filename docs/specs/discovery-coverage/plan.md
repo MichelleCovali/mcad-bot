@@ -16,3 +16,8 @@ add a versioned URL/query journal and stable lead cache, integrate bounded journ
 context and reuse metrics, raise the budget range, replace the lookback form field,
 then verify checkpoint failures, downtime, update bypasses, migration repeatability
 and local two-run reuse before enabling the changes in the finite local pilot.
+
+Update reliability extension: reproduce missed matches and lost new citations, repair
+conservative event matching and guarded pending-evidence refresh, retain reviewed
+developments in search history, unify source alias comparison, and verify realistic
+recorded-response linkage plus the existing authenticated update transaction.

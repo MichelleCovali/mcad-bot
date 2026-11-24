@@ -138,11 +138,33 @@ Publication records the reviewed proposal and evidence snapshot. Existing Excel 
 behaviour and the current Telegram message format are unchanged.
 
 Discovery distinguishes a new incident from a fresh development in an older incident.
-An update must contain new facts corroborated by two independent sources. Reference
+Developments explicitly carry `kind: material_update` for changed facts or
+`kind: source_update` for newly published independent corroboration of known facts.
+Source additions retain the original incident/first-report dates and use the new
+source's publication time for collection freshness. Saved older Responses without
+this discriminator are read as material updates; they gain no new approval authority.
+A factual update must contain new facts corroborated by two independent sources. Reference
 overlap and matching incident details can suggest a target. A reviewer resolves
 uncertain matches. Approved updates keep the original record and extend its published
-history and references. Reposted facts stay out of the review queue. Known analytics
+history and references. Reposts without new evidence stay out of the review queue. Known analytics
 URL parameters are ignored when comparing sources.
+
+An additional independent source remains useful even when incident facts are already
+known. Such a finding becomes a source-only proposal for the same published incident,
+or augments the same untouched pending report. Research captures pending content
+snapshots before paid requests; intervening reviewer changes are preserved and new
+unapplied evidence is retained in the run audit. Refreshes preserve original citations,
+quotes, reporting-origin labels, contradictions and earlier observations. Actually
+reopened pages can supply new checked evidence; omitted cached pages do not get a new
+check timestamp. Conflicting source roles or reporting origins remain reviewable.
+
+One genuinely new citation can be approved without changing published facts. Factual
+changes still require two independent origins and explicit reviewer confirmation.
+Tracking/www/default-port aliases do not count as new citations. Reviewed field changes
+are appended to the incident's searchable development history with only the facts and
+evidence the reviewer accepted, in the same transaction as the revision. Later research
+receives that history; accepting a source addition alone does not invent a new factual
+development. Original identifiers, workbook provenance and prior excerpts survive.
 
 Research alerts use their own durable outbox and per-recipient delivery state. Temporary
 Telegram failures retry with backoff; opt-outs and reviewed reports cancel unsent research

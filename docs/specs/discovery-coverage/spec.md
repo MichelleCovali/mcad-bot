@@ -63,6 +63,31 @@ shows reuse statistics without a manual lookback control.
 
 ## Verification
 
+Agreed update reliability extension, 24 November: new reporting must be matched to
+the same archived event despite a rewritten headline or incomplete model date fields,
+using original source identity, affected entity and compatible event chronology.
+Never force a match between separate attacks on one organisation; ambiguous matches
+remain reviewable. Recognising an update without a concrete archive target is not a
+successful linkage test.
+
+New independent evidence for already known facts must not be discarded merely because
+the development text is unchanged. Refresh an untouched pending report safely or create
+a source-addition proposal for the original incident. Preserve prior evidence and
+intervening human decisions. Additional corroboration is eligible before the normal
+retry cooldown, while unchanged reposts are still suppressed. Updating the published
+record remains an explicit reviewer action; factual updates retain the two-origin rule.
+
+Reviewed updates append their development and reporting evidence to the original
+incident's searchable history as well as its revision record. Keep existing sources,
+curator fields and provenance. Tracking aliases of the same article are not genuinely
+new sources. Repeat research and repeated acceptance cannot create duplicate records,
+duplicate sources or a second publication alert.
+
+Verify the complete research-to-review-to-history path with isolated fixtures and a
+replay of recorded real model responses against clearly labelled seeded originals.
+Distinguish seeded/replayed proof from a fresh live corroboration result. Keep the
+expired local pilot paused; do not merge or deploy during this work.
+
 Synthetic tests must demonstrate an empty first pass rescued by the second, grounding
 and cross-pass deduplication, capped/deferred leads, shared budgets, failure and pause
 boundaries, honest UTC reporting, retained usage on errors, followup identity and
