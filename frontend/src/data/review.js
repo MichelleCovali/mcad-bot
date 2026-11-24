@@ -35,6 +35,7 @@ export const REVIEW_FIELDS = [
   "referenceShort",
   "sourceUrl",
   "dateText",
+  "dateStart",
   "datePrecision",
   "latitude",
   "longitude",
@@ -138,6 +139,30 @@ export function reviewedIncidentPayload(values) {
     if (!Number.isInteger(month) || month < 1 || month > 12)
       throw new Error("Enter a month from 1 to 12, or leave it blank.");
     payload.month = String(month);
+  }
+  if (payload.dateStart !== undefined) {
+    const value = String(payload.dateStart).trim();
+    const parsed = new Date(`${value}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(parsed.valueOf()) ||
+        parsed.toISOString().slice(0, 10) !== value)
+      throw new Error("Enter a valid exact event date, or leave it blank.");
+    const year = parsed.getUTCFullYear();
+    const month = String(parsed.getUTCMonth() + 1);
+    if (year < 1900 || year > new Date().getUTCFullYear())
+      throw new Error("The exact event date must be between 1900 and the current year.");
+    if ((payload.year !== undefined && payload.year !== year) ||
+        (payload.month !== undefined && payload.month !== month) ||
+        (payload.yearEnd !== undefined && payload.yearEnd !== year))
+      throw new Error("The exact event date must agree with the year, month and ending year.");
+    payload.dateStart = value;
+    payload.datePrecision = "day";
+    payload.year = year;
+    payload.month = month;
+  } else if (payload.datePrecision === "day") {
+    // Removing the exact date must not leave a day-precision assertion behind.
+    payload.datePrecision = payload.yearEnd && payload.yearEnd !== payload.year ? "range"
+      : payload.year && payload.month ? "month"
+      : payload.year ? "year" : "unknown";
   }
   const hasLat = payload.latitude !== undefined,
     hasLng = payload.longitude !== undefined;

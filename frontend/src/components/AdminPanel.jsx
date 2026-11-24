@@ -20,6 +20,7 @@ const fields = [
   ["year", "Year", false, "number"],
   ["yearEnd", "Ending year (blank if same year)", false, "number"],
   ["dateText", "Date as reported"],
+  ["dateStart", "Exact event date (blank if unknown)", false, "date"],
   ["incidentCountry", "Incident country"],
   ["locationName", "Incident location"],
   ["latitude", "Latitude", false, "number"],
@@ -788,9 +789,13 @@ export function AdminPanel({ client, canCreate, onChanged }) {
                               }
                               value={values[key] ?? ""}
                               required={required}
-                              onChange={(event) =>
-                                setValues({ ...values, [key]: event.target.value })
-                              }
+                              onChange={(event) => {
+                                const value = event.target.value;
+                                const draft = { ...values, [key]: value };
+                                if (key === "dateStart" && values.dateStart && values.dateText === values.dateStart)
+                                  draft.dateText = value;
+                                setValues(draft);
+                              }}
                             />
                           )}
                         </label>

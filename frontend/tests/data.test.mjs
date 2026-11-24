@@ -581,6 +581,9 @@ test("review rejects invented date precision, unsafe references and incomplete c
     { month: "1.5" },
     { year: "2024.5" },
     { year: "2025", yearEnd: "2024" },
+    { dateStart: "2025-02-29" },
+    { dateStart: "2025-09-12", month: "8" },
+    { dateStart: "2025-09-12", year: "2024" },
     { latitude: "52" },
     { latitude: "91", longitude: "4", locationPrecision: "exact" },
     { latitude: "52", longitude: "4", locationPrecision: "unknown" },
@@ -590,6 +593,22 @@ test("review rejects invented date precision, unsafe references and incomplete c
     assert.throws(() =>
       reviewedIncidentPayload({ title: "Fixture", ...values }),
     );
+});
+
+test("a verified day survives review, while clearing it preserves only available precision", () => {
+  const proposed = candidateDraft({ title: "Reviewed event", proposedFields: {
+    date_start: "2024-05-09", date_text: "9 May 2024", date_precision: "day",
+  } });
+  assert.equal(proposed.dateStart, "2024-05-09");
+  const published = reviewedIncidentPayload(proposed);
+  assert.equal(published.dateStart, "2024-05-09");
+  assert.equal(published.dateText, "9 May 2024");
+  assert.equal(published.datePrecision, "day");
+  assert.equal(published.year, 2024);
+  assert.equal(published.month, "5");
+  const monthOnly = reviewedIncidentPayload({ ...proposed, dateStart: "", dateText: "", year: "2024", month: "5" });
+  assert.equal(monthOnly.dateStart, undefined);
+  assert.equal(monthOnly.datePrecision, "month");
 });
 
 test("implicit form submission during rejection cannot publish or create an incident", async () => {
@@ -704,15 +723,31 @@ test("public detail keeps normalized fields visible beside AI provenance or part
     const { IncidentDetails } = await server.ssrLoadModule(
       "/src/components/IncidentDetails.jsx",
     );
+    for (const [summary, description, expected] of [
+      ["Current reviewed summary.", "", /Current reviewed summary\./],
+      ["Current reviewed summary.", "Older description.", /Current reviewed summary\./],
+      ["", "Legacy incident description.", /Legacy incident description\./],
+      ["", "", /No summary recorded\./],
+    ]) {
+      const [incident] = validateIncidents([record({ summary, description })]);
+      const detail = renderToStaticMarkup(createElement(IncidentDetails, { incident }));
+      assert.match(detail, expected);
+      assert.doesNotMatch(detail, /Older description\./);
+    }
     const incident = record({
       qa: "AB",
       referenceNumber: "fixture-ref",
       month: "9",
       yearEnd: 2024,
       victimTypeShort: "Port",
+      victimIdentity: "Harbour Alpha",
+      affectedSystem: "Booking system",
       method: "Navigation interference",
       motiveShort: "Unknown motive",
       impactShort: "Brief disruption",
+      countermeasures: "Isolated affected workstations",
+      dateStart: "2024-09-16",
+      datePrecision: "day",
       referenceShort: "Fixture citation",
       rawFields: { _aiReview: { evidence: {} } },
     });
@@ -724,6 +759,15 @@ test("public detail keeps normalized fields visible beside AI provenance or part
     assert.match(internalOnly, /Brief disruption/);
     assert.match(internalOnly, /Fixture citation/);
     assert.doesNotMatch(internalOnly, /Original record/);
+    const [visibleFacts, collapsedDetails] = internalOnly.split("<details");
+    for (const value of ["Harbour Alpha", "Booking system", "Navigation interference", "Brief disruption", "Isolated affected workstations", "2024-09-16"])
+      assert.ok(visibleFacts.includes(value), `Expected ${value} above the classification disclosure`);
+    assert.doesNotMatch(collapsedDetails, /Navigation interference|Brief disruption/);
+    const unknown = renderToStaticMarkup(createElement(IncidentDetails, {
+      incident: { ...incident, affectedSystem: "Unknown", impactShort: "", countermeasures: null, datePrecision: "month", dateText: "2024-09" },
+    }));
+    assert.doesNotMatch(unknown, /Affected system|Countermeasures|2024-09-16/);
+    assert.match(unknown, /<dt>Incident date<\/dt><dd>2024-09<\/dd>/);
     const partial = renderToStaticMarkup(
       createElement(IncidentDetails, {
         incident: {
