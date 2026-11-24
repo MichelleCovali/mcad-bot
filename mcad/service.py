@@ -4,7 +4,7 @@ import math
 import re
 import hashlib
 from datetime import date, datetime
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote_plus, urlsplit, urlunsplit
 from .models import Candidate, IncidentRevision
 
 from sqlalchemy import select, text, update
@@ -59,6 +59,30 @@ def source_identity(url):
     if parsed.port == default_port:
         return urlunsplit(parsed._replace(netloc=parsed.netloc.rsplit(":", 1)[0]))
     return url
+
+
+SOURCE_TRACKING_QUERY_KEYS = frozenset({
+    "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "igshid", "yclid", "_ga", "_gl",
+})
+
+
+def source_reference_key(url):
+    """Compare validated citations while retaining their original URL and evidence.
+
+    Tracking tags do not make a new reference. Article-specific query values and
+    nondefault ports remain meaningful; no website is fetched or inferred equal.
+    """
+    parsed = urlsplit(url)
+    port = parsed.port
+    if port == {"http": 80, "https": 443}.get(parsed.scheme.lower()):
+        port = None
+    query = []
+    for component in parsed.query.split("&"):
+        key = unquote_plus(component.partition("=")[0]).casefold()
+        if not key.startswith("utm_") and key not in SOURCE_TRACKING_QUERY_KEYS:
+            query.append(component)
+    return (parsed.scheme.lower(), (parsed.hostname or "").lower().removeprefix("www.").rstrip("."),
+        port, parsed.path.rstrip("/") or "/", "&".join(query))
 
 
 def normalize_payload(payload, existing=None):
@@ -288,6 +312,35 @@ def apply_reviewed_incident_update(
     evidence["reviewedUpdateSources"] = list(dict.fromkeys(
         safe_url(source["url"]) for source in selected_sources
     ))
+    reviewed_changes = {camel_case(key): value for key, value in values.items()
+        if key in REVIEW_UPDATE_FIELDS}
+    recorded_at = utcnow()
+    if reviewed_changes:
+        # Future discovery reads this same development history. Record only the
+        # facts the reviewer actually selected, not the AI's unapproved summary.
+        raw = json.loads(json.dumps(incident.raw_fields or {}))
+        previous = raw.get("_incidentUpdates")
+        previous = previous if isinstance(previous, list) else []
+        material = evidence.get("materialUpdate")
+        material = material if isinstance(material, dict) else {}
+        selected_keys = {source_reference_key(url) for url in evidence["reviewedUpdateSources"]}
+        source_evidence = []
+        for source in evidence.get("sources") or []:
+            if not isinstance(source, dict):
+                continue
+            try:
+                url = safe_url(source.get("url"))
+            except ValueError:
+                continue
+            if url and source_reference_key(url) in selected_keys:
+                source_evidence.append(source)
+        entry = {"candidateId": candidate.id, "publishedAt": iso(recorded_at),
+            "reportedAt": material.get("reportedAt"),
+            "summary": "\n".join(f"{field}: {value}" for field, value in reviewed_changes.items()),
+            "reviewedFields": reviewed_changes, "sourceUrls": evidence["reviewedUpdateSources"],
+            "sourceEvidence": source_evidence}
+        raw["_incidentUpdates"] = [*previous, entry]
+        values["raw_fields"] = raw
 
     claimed = session.execute(update(Candidate).where(
         Candidate.id == candidate.id,
@@ -307,7 +360,7 @@ def apply_reviewed_incident_update(
         Incident.id == incident.id,
         Incident.status == "published",
         Incident.updated_at == incident.updated_at,
-    ).values(**values, updated_at=utcnow()))
+    ).values(**values, updated_at=recorded_at))
     if changed.rowcount != 1:
         raise ReviewConflict(
             "stale_target", "The incident changed since it was opened. Reload and compare."
@@ -409,7 +462,7 @@ def merge_incident_sources(incident, new_sources):
         try:
             normalized = safe_url(url)
             if normalized:
-                identities.add(source_identity(normalized))
+                identities.add(source_reference_key(normalized))
         except ValueError:
             # Preserve legacy references that predate URL validation.
             identities.add(url)
@@ -432,7 +485,7 @@ def merge_incident_sources(incident, new_sources):
             raise ValueError("Source names and excerpts must be text.")
 
         # Keep existing metadata when this URL is already recorded.
-        identity = source_identity(url)
+        identity = source_reference_key(url)
         if identity not in identities:
             identities.add(identity)
             merged[url] = {
@@ -496,7 +549,7 @@ def revision_dict(revision):
     before, after = revision.before_snapshot, revision.after_snapshot
     changes = []
     for field in dict.fromkeys([*before, *after]):
-        if field in {"updatedAt", "sources", "rawFields", "provenance", "description"}:
+        if field in {"updatedAt", "sources", "rawFields", "provenance", "description", "updates"}:
             continue
         if before.get(field) != after.get(field):
             changes.append({"field": field, "before": before.get(field), "after": after.get(field)})
