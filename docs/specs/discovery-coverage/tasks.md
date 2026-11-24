@@ -2,6 +2,19 @@
 
 ## Current local accuracy validation
 
+- [x] Verify that the card shows stored summaries and key facts and that review preserves a valid event day.
+- [x] Verify the incident field research instructions and recoverable handling of empty summaries.
+- [x] Prepare and inspect one local card populated from identified public sources.
+
+The local browser showed the original fixture's saved summary and a manually researched
+Equinor example with three cited pages, including the company's incident statement and
+the Norwegian National Security Authority's notice. The example keeps detection and
+containment dates in the narrative and retains month precision for the event date.
+The backend passed 367 tests with PostgreSQL and the private workbook enabled. The
+frontend passed 52 tests, the build, and four hosting checks. Recorded-response replay
+passed the existing update linkage and source review checks. The revised research
+instructions have yet to run against the live API. Docker was unavailable locally.
+
 - [x] Match recorded real developments to seeded original incidents with changed headlines and partial dates.
 - [x] Retain new independent sources when facts are unchanged, with safe pending-report refresh.
 - [x] Preserve reviewed development history for subsequent searches and suppress tracking-only source additions.

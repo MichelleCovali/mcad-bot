@@ -21,3 +21,8 @@ Update reliability extension: reproduce missed matches and lost new citations, r
 conservative event matching and guarded pending-evidence refresh, retain reviewed
 developments in search history, unify source alias comparison, and verify realistic
 recorded-response linkage plus the existing authenticated update transaction.
+
+Incident details: inspect the saved preview and captured reports, expand the existing
+verification instructions to cover core workbook fields, validate a summary and event
+date precision, and check the card and review flow with local data. Use public primary
+sources to prepare one populated incident example with attributed claims and known gaps.

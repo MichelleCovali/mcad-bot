@@ -218,6 +218,43 @@ class MonitorTests(unittest.TestCase):
             candidate = session.scalar(select(Candidate))
             self.assertEqual(candidate.proposed_fields["month"], str(utcnow().month))
 
+    def test_reported_event_day_survives_with_missing_year_and_month(self):
+        from mcad.service import normalize_payload
+
+        self.enable()
+        verified = verification()
+        row = verified["candidates"][0]
+        day = (utcnow() - timedelta(days=2)).date()
+        row["eventDate"] = day.isoformat()
+        row["fields"].update(year=None, month=None)
+        client = self.happy_client(verified)
+        result = run_monitor_once(self.factory, self.settings, client=client)
+        self.assertEqual(result["candidatesCreated"], 1)
+        with self.factory() as session:
+            candidate = session.scalar(select(Candidate))
+            fields = normalize_payload(candidate.proposed_fields)
+            self.assertEqual(fields["date_start"], day)
+            self.assertEqual(fields["date_precision"], "day")
+            self.assertEqual((fields["year"], fields["month"]), (day.year, str(day.month)))
+
+    def test_publication_date_does_not_fill_missing_event_day(self):
+        self.enable()
+        result = run_monitor_once(self.factory, self.settings, client=self.happy_client())
+        self.assertEqual(result["candidatesCreated"], 1)
+        with self.factory() as session:
+            candidate = session.scalar(select(Candidate))
+            self.assertIsNotNone(candidate.evidence["firstReportedAt"])
+            self.assertIsNone(candidate.proposed_fields["dateStart"])
+            self.assertEqual(candidate.proposed_fields["datePrecision"], "month")
+
+    def test_missing_summary_keeps_grounded_lead_available_for_retry(self):
+        self.enable()
+        verified = verification()
+        verified["candidates"][0]["fields"]["summary"] = "  "
+        result = run_monitor_once(self.factory, self.settings, client=self.happy_client(verified))
+        self.assertEqual((result["status"], result["candidatesCreated"]), ("failed", 0))
+        self.assertEqual(result["coverage"]["deferredLeads"][0]["sourceUrls"], [URL_A])
+
     def test_shared_source_origin_and_contradictions_do_not_claim_support(self):
         self.enable()
         verified = verification()

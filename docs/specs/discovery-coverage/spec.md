@@ -83,6 +83,16 @@ curator fields and provenance. Tracking aliases of the same article are not genu
 new sources. Repeat research and repeated acceptance cannot create duplicate records,
 duplicate sources or a second publication alert.
 
+Verification looks for the details needed to use an incident record: the affected
+organisation or vessel, original event and disclosure dates, maritime relevance,
+location, affected systems, incident method, impact and response. It uses the existing
+search budget and retains source claims and uncertainty for review. A research draft
+requires a nonblank summary. Conditional or undisclosed fields remain empty, including
+unattributed actors and unverified locations. QA and reference numbers are curator data.
+Retain a supported event day through web review, separately from first publication.
+The public card displays the saved summary and available key facts. Legacy descriptions
+remain available as a fallback.
+
 Verify the complete research-to-review-to-history path with isolated fixtures and a
 replay of recorded real model responses against clearly labelled seeded originals.
 Distinguish seeded/replayed proof from a fresh live corroboration result. Keep the

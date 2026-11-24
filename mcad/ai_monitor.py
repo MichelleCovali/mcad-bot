@@ -809,6 +809,8 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
         fields = row["fields"]
         if not isinstance(fields.get("title"), str) or not fields["title"].strip():
             raise AIResponseError("A researched candidate is missing its title.")
+        if not isinstance(fields.get("summary"), str) or not fields["summary"].strip():
+            raise AIResponseError("A researched candidate is missing its incident summary.")
         sources = []
         for source in row["sources"]:
             url = _public_url(source["url"])
@@ -873,7 +875,7 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
         if row["contradictions"] or any(source["contradicts"] for source in sources):
             assessment = "contradicted"
         # A search model cannot assign the project's curator identity or stable reference number.
-        fields = {**fields, "qa": "", "reference_number": ""}
+        fields = {**fields, "summary": fields["summary"].strip(), "qa": "", "reference_number": ""}
         month = fields.get("month")
         if isinstance(month, str):
             names = {name.casefold(): str(number) for number in range(1, 13)
@@ -881,9 +883,19 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
             fields["month"] = names.get(month.strip().casefold(), month.strip())
         payload = normalize_payload(fields)
         from .import_workbook import parse_date_fields
-        dates = parse_date_fields(payload.get("year"), payload.get("month"), payload.get("year_end"))
+        reported_event = row.get("eventDate")
+        day = None
+        if isinstance(reported_event, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", reported_event):
+            day = _timestamp(reported_event)
+        dates = parse_date_fields(payload.get("year") or (day.year if day else None),
+            payload.get("month") or (str(day.month) if day else None), payload.get("year_end"))
         if dates.pop("issues"):
             raise AIResponseError("A proposed incident has inconsistent date fields.")
+        if day:
+            if day.date() > now.date() or dates["year"] != day.year or dates["month"] != str(day.month):
+                raise AIResponseError("A proposed event day conflicts with the incident's chronology.")
+            if dates["date_precision"] != "range":
+                dates.update(date_start=reported_event, date_text=reported_event, date_precision="day")
         payload.update(dates)
         payload.update({"description": payload.get("summary") or "", "source_url": sources[0]["url"],
             "reference_urls": list(dict.fromkeys(source["url"] for source in sources)),
@@ -1430,9 +1442,18 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             "impacts. Use kind material_update only for changed facts. Exclude copied reposts. "
             "Compare pendingEvidence with your new sources: retain established reporting-origin identities, "
             "seek genuinely missing corroboration, and keep the original pending title when supplying more "
-            "evidence for that same event. Unknown MCAD fields stay null. "
-            "Do not invent dates, coordinates, curator QA or reference numbers. Keep the report concise: at most four "
-            "sources per lead, short concrete excerpts and at most three supporting claims per source. "
+            "evidence for that same event. "
+            "For each lead search for the affected organisation, vessel or facility and its maritime connection, "
+            "event and disclosure dates, incident location, affected systems, incident method at a high level, "
+            "operational or data impact, and actual response or recovery. Use a targeted follow-up query for "
+            "important missing details within the existing tool allowance. In source supports identify which "
+            "incident facts each page establishes. Write a concise nonblank summary of what happened, what was "
+            "affected and the documented impact or response, attributing single-origin or disputed claims. "
+            "Use eventDate as YYYY-MM-DD only for a sourced incident day, never as the date an article appeared. "
+            "Separate victim country from incident location. An operator profile can establish its maritime "
+            "connection, but cannot identify an affected asset or establish attack impact. Keep unreported or "
+            "inapplicable fields null and note important gaps. Do not invent dates, coordinates, actor attribution, "
+            "curator QA or reference numbers. Use at most four sources per lead and short concrete excerpts. "
             "Return at most maxCandidates for human review."
             " Use checkedResources to avoid reopening already checked articles without new material evidence. "
             "Search for missing independent origins and new dated reporting. Prior opens do not themselves "
