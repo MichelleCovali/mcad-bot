@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import L from "leaflet";
 import { createIncidentIndex } from "../data/clusters.js";
-import { locationAccuracyLabel } from "../data/incidents.js";
+import { isHeadquartersReference, locationAccuracyLabel } from "../data/incidents.js";
 import "leaflet/dist/leaflet.css";
 
 const INITIAL_VIEW = { lat: 49.240831, lng: 12.627241, zoom: 5 };
@@ -164,6 +164,7 @@ function popupContent(incident, onSelectIncident) {
   title.textContent = String(incident.title || "Incident");
   content.appendChild(title);
   const details = document.createElement("dl");
+  const headquartersReference = isHeadquartersReference(incident);
   [
     ["Year", incident.year],
     ["Incident type", incident.method],
@@ -171,6 +172,7 @@ function popupContent(incident, onSelectIncident) {
     ["Victim type", incident.victimType],
     ["Impact area", incident.impactArea],
     ["Incident country", incident.incidentCountry],
+    ["Victim headquarters", headquartersReference ? incident.locationName : ""],
     ["Attacker country", incident.attackerCountry],
   ].forEach(([label, value]) => {
     if (value === undefined || value === null || value === "") return;
@@ -184,7 +186,8 @@ function popupContent(incident, onSelectIncident) {
   if (incident.locationPrecision) {
     const accuracy = document.createElement("p");
     accuracy.className = "popup-accuracy";
-    accuracy.textContent = `Location: ${locationAccuracyLabel(incident.locationPrecision)}`;
+    const locationLabel = headquartersReference ? "Map reference" : "Location";
+    accuracy.textContent = `${locationLabel}: ${locationAccuracyLabel(incident.locationPrecision)}`;
     content.appendChild(accuracy);
   }
   const more = document.createElement("button");
@@ -196,9 +199,21 @@ function popupContent(incident, onSelectIncident) {
   return content;
 }
 
-function clusterContent(count) {
+function markerTitle(incident) {
+  const title = incident.title || "Incident";
+  return isHeadquartersReference(incident) ? `${title} — victim headquarters reference` : title;
+}
+
+function clusterTitle(count, headquartersCount) {
+  return headquartersCount
+    ? `${count} records, ${headquartersCount} headquarters references, zoom in`
+    : `${count} incidents, zoom in`;
+}
+
+function clusterContent(count, headquartersCount) {
   const content = document.createElement("span");
   content.className = "clustericon";
+  if (headquartersCount) content.classList.add("clustericon-with-headquarters");
   content.textContent = String(count);
   return content;
 }
@@ -206,12 +221,15 @@ function clusterPopup(index, clusterId, onSelectIncident) {
   const content = document.createElement("div");
   content.className = "cluster-record-list";
   const heading = document.createElement("h3");
-  heading.textContent = "Incidents at this location";
+  const leaves = index.getLeaves(clusterId, Infinity);
+  heading.textContent = leaves.some(({ properties }) => isHeadquartersReference(properties.incident))
+    ? "Incident records and reference points"
+    : "Incidents at this location";
   content.appendChild(heading);
-  index.getLeaves(clusterId, Infinity).forEach(({ properties }) => {
+  leaves.forEach(({ properties }) => {
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = properties.incident.title;
+    button.textContent = markerTitle(properties.incident);
     button.addEventListener("click", () =>
       onSelectIncident?.(properties.incident),
     );
@@ -220,10 +238,15 @@ function clusterPopup(index, clusterId, onSelectIncident) {
   return content;
 }
 
-function markerContent() {
+function markerContent(incident) {
   const pin = document.createElement("span");
   pin.className = "incident-marker-icon";
   pin.setAttribute("aria-hidden", "true");
+  if (isHeadquartersReference(incident)) {
+    pin.classList.add("headquarters-marker-icon");
+    pin.textContent = "HQ";
+    return pin;
+  }
   Object.assign(pin.style, {
     display: "flex",
     alignItems: "center",
@@ -292,14 +315,14 @@ function createLeafletMap(container, onError, onSelectIncident) {
     index.getClusters(bbox, Math.floor(map.getZoom())).forEach((feature) => {
       const [lng, lat] = feature.geometry.coordinates;
       if (feature.properties.cluster) {
-        const { cluster_id: clusterId, point_count: count } =
+        const { cluster_id: clusterId, point_count: count, headquartersCount } =
           feature.properties;
         const marker = L.marker([lat, lng], {
-          title: `${count} incidents, zoom in`,
+          title: clusterTitle(count, headquartersCount),
           keyboard: true,
           icon: L.divIcon({
             className: "incident-cluster-pin",
-            html: clusterContent(count),
+            html: clusterContent(count, headquartersCount),
             iconSize: [37, 37],
             iconAnchor: [18.5, 18.5],
           }),
@@ -319,11 +342,11 @@ function createLeafletMap(container, onError, onSelectIncident) {
       } else {
         const incident = feature.properties.incident;
         const marker = L.marker([lat, lng], {
-          title: String(incident.title || "Incident"),
+          title: markerTitle(incident),
           keyboard: true,
           icon: L.divIcon({
             className: "incident-map-pin",
-            html: markerContent(),
+            html: markerContent(incident),
             iconSize: [25, 25],
             iconAnchor: [12.5, 12.5],
           }),
@@ -432,15 +455,15 @@ function createGoogleMap(container, maps, onSelectIncident) {
           map,
           position: { lat, lng },
           title: cluster
-            ? `${feature.properties.point_count} incidents, zoom in`
-            : incident.title,
+            ? clusterTitle(feature.properties.point_count, feature.properties.headquartersCount)
+            : markerTitle(incident),
           gmpClickable: true,
           anchorTop: "-50%",
         });
         marker.append(
           cluster
-            ? clusterContent(feature.properties.point_count)
-            : markerContent(),
+            ? clusterContent(feature.properties.point_count, feature.properties.headquartersCount)
+            : markerContent(incident),
         );
         const onClick = () => {
           if (cluster) {

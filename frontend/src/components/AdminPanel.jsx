@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { safeReferenceUrl } from "../data/incidents.js";
+import { HEADQUARTERS_PRECISION, isHeadquartersReference, safeReferenceUrl } from "../data/incidents.js";
 import {
   candidateDraft,
   reviewedIncidentPayload,
@@ -746,7 +746,12 @@ export function AdminPanel({ client, canCreate, onChanged }) {
                           key={key}
                           className={type === "textarea" ? "wide-field" : ""}
                         >
-                          {label}
+                          {isHeadquartersReference(values) ? ({
+                            locationName: "Victim headquarters",
+                            latitude: "Headquarters latitude",
+                            longitude: "Headquarters longitude",
+                            locationSource: "Headquarters coordinate source",
+                          }[key] || label) : label}
                           {required ? " *" : ""}
                           {type === "textarea" ? (
                             <textarea
@@ -768,6 +773,7 @@ export function AdminPanel({ client, canCreate, onChanged }) {
                               <option value="city">City / port approximation</option>
                               <option value="region">Region approximation</option>
                               <option value="country">Country approximation</option>
+                              <option value={HEADQUARTERS_PRECISION}>Victim headquarters reference</option>
                               <option value="source_coordinate">
                                 Source coordinates, precision unspecified
                               </option>

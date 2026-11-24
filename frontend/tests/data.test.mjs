@@ -4,6 +4,7 @@ import {
   createIncidentClient,
   createAdminClient,
   createWorkspaceClient,
+  HEADQUARTERS_PRECISION,
   hasCoordinates,
   safeReferenceUrl,
   filterIncidents,
@@ -788,6 +789,21 @@ test("public detail keeps normalized fields visible beside AI provenance or part
       }),
     );
     assert.equal(original.match(/Navigation interference/g).length, 1);
+    const [headquartersIncident] = validateIncidents([record({
+      incidentCountry: "", locationName: "1 Example Road, Stavanger",
+      locationPrecision: HEADQUARTERS_PRECISION,
+      locationSource: "https://example.invalid/contact",
+    })]);
+    const headquarters = renderToStaticMarkup(createElement(IncidentDetails, { incident: headquartersIncident }));
+    assert.match(headquarters, /<dt>Incident location<\/dt><dd>Site unconfirmed<\/dd>/);
+    assert.match(headquarters, /<dt>Victim headquarters<\/dt><dd>1 Example Road, Stavanger<\/dd>/);
+    assert.match(headquarters, /<dt>Headquarters coordinates<\/dt><dd>52, 4<\/dd>/);
+    assert.match(headquarters, /Show headquarters on map/);
+    assert.match(headquarters, /<dt>Headquarters source<\/dt><dd><a href="https:\/\/example.invalid\/contact"/);
+    const withIncidentCountry = renderToStaticMarkup(createElement(IncidentDetails, {
+      incident: { ...headquartersIncident, incidentCountry: "Denmark" },
+    }));
+    assert.match(withIncidentCountry, /<dt>Incident location<\/dt><dd>Denmark<\/dd>/);
   } finally {
     await server.close();
   }
@@ -808,6 +824,31 @@ test("clusters keep co-located incidents distinct and exclude only unmapped reco
     leaves.map((feature) => feature.properties.incident.id).sort(),
     ["same-place", "test-1"],
   );
+});
+
+test("headquarters points count as map references without filling the incident country", () => {
+  const locationName = "1 Example Road, Stavanger";
+  const draft = candidateDraft({ proposedFields: {
+    title: "HQ reference fixture", locationName, locationPrecision: HEADQUARTERS_PRECISION,
+    latitude: 52, longitude: 4, victimCountry: "Norway", incidentCountry: "",
+    locationSource: "https://example.invalid/contact",
+  } });
+  const review = reviewedIncidentPayload(draft);
+  assert.equal(review.locationPrecision, HEADQUARTERS_PRECISION);
+  assert.equal(review.incidentCountry, undefined);
+  assert.throws(() => reviewedIncidentPayload({ ...draft, latitude: "", longitude: "" }), /headquarters address, both coordinates/);
+  assert.throws(() => reviewedIncidentPayload({ ...draft, locationSource: "" }), /public source URL/);
+  const records = validateIncidents([
+    record(),
+    { ...review, id: "headquarters" },
+  ]);
+  const index = createIncidentIndex(records);
+  const [cluster] = index.getClusters([-180, -90, 180, 90], 5);
+  assert.equal(cluster.properties.point_count, 2);
+  assert.equal(cluster.properties.headquartersCount, 1);
+  const search = createIncidentSearchIndex(records);
+  assert.deepEqual(searchIncidentIndex(search, "Stavanger", { country: "norway" }, "victimCountry").map(({ id }) => id), ["headquarters"]);
+  assert.deepEqual(searchIncidentIndex(search, "Stavanger", { country: "norway" }, "incidentCountry"), []);
 });
 
 test("workbook import uses the selected binary file and bearer authentication", async () => {

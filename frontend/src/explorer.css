@@ -381,6 +381,35 @@
 .explorer-map .map-canvas {
   background: #d3e6e9;
 }
+.headquarters-marker-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 25px;
+  height: 25px;
+  border: 2px solid #fff;
+  border-radius: 5px;
+  color: #fff;
+  background: #1c4f73;
+  box-shadow: 0 2px 5px #0b263963;
+  font-size: 9px;
+  font-weight: 700;
+}
+.explorer-headquarters-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.explorer-headquarters-key .headquarters-marker-icon {
+  width: 20px;
+  height: 20px;
+  border-width: 1px;
+  box-shadow: none;
+}
+.clustericon.clustericon-with-headquarters {
+  border: 2px dashed #fff;
+  border-radius: 9px;
+}
 .explorer-map-tools {
   position: absolute;
   top: 12px;

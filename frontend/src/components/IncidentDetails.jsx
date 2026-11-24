@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   safeReferenceUrl,
   hasCoordinates,
+  isHeadquartersReference,
   locationAccuracyLabel,
 } from "../data/incidents.js";
 
@@ -40,6 +41,7 @@ export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLin
   const references =
     incident.sources?.filter((source) => safeReferenceUrl(source.url)) ?? [];
   const sourceUrl = safeReferenceUrl(incident.sourceUrl);
+  const headquartersReference = isHeadquartersReference(incident);
   const exactDate = incident.datePrecision === "day" ? incident.dateStart : "";
   const dateLabel = exactDate || incident.dateText;
   const keyFacts = [
@@ -107,10 +109,16 @@ export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLin
         )}
         <dt>Incident location</dt>
         <dd>
-          {[incident.locationName, incident.incidentCountry]
+          {[headquartersReference ? "" : incident.locationName, incident.incidentCountry]
             .filter(Boolean)
-            .join(" · ") || "Not recorded"}
+            .join(" · ") || (headquartersReference ? "Site unconfirmed" : "Not recorded")}
         </dd>
+        {headquartersReference && incident.locationName && (
+          <>
+            <dt>Victim headquarters</dt>
+            <dd>{incident.locationName}</dd>
+          </>
+        )}
         <dt>Location accuracy</dt>
         <dd>
           {hasCoordinates(incident)
@@ -118,7 +126,7 @@ export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLin
               "Source coordinate; precision not specified"
             : "Unmapped — no reliable coordinates recorded"}
         </dd>
-        <dt>Coordinates</dt>
+        <dt>{headquartersReference ? "Headquarters coordinates" : "Coordinates"}</dt>
         <dd>
           {hasCoordinates(incident)
             ? `${incident.latitude}, ${incident.longitude}`
@@ -126,8 +134,8 @@ export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLin
         </dd>
         {incident.locationSource && (
           <>
-            <dt>Location source</dt>
-            <dd>{incident.locationSource}</dd>
+            <dt>{headquartersReference ? "Headquarters source" : "Location source"}</dt>
+            <dd>{headquartersReference ? <FieldValue value={incident.locationSource} /> : incident.locationSource}</dd>
           </>
         )}
         <dt>Victim country</dt>
@@ -147,7 +155,9 @@ export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLin
       </dl>
       <div className="explorer-detail-actions">
         {hasCoordinates(incident) && (
-          <button type="button" onClick={onShowMap}>Show on map</button>
+          <button type="button" onClick={onShowMap}>
+            {headquartersReference ? "Show headquarters on map" : "Show on map"}
+          </button>
         )}
         {onCopyLink && (
           <button type="button" onClick={async () => {

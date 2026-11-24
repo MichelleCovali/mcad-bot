@@ -1,4 +1,4 @@
-import { safeReferenceUrl } from "./incidents.js";
+import { isHeadquartersReference, safeReferenceUrl } from "./incidents.js";
 
 // Editable workbook columns plus the app's explicit date/location metadata.
 export const REVIEW_FIELDS = [
@@ -224,7 +224,10 @@ export function reviewedIncidentPayload(values) {
   payload.description = payload.summary;
   payload.latitude ??= null;
   payload.longitude ??= null;
-  if (!hasLat) payload.locationPrecision = "unknown";
+  if (isHeadquartersReference(payload)) {
+    if (!hasLat || !payload.locationName || !referenceIdentity(payload.locationSource))
+      throw new Error("Supply a headquarters address, both coordinates and a public source URL for the headquarters reference.");
+  } else if (!hasLat) payload.locationPrecision = "unknown";
   else if (
     !payload.locationPrecision ||
     payload.locationPrecision === "unknown"
