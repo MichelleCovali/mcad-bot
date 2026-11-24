@@ -257,6 +257,25 @@ def persist_followup(session, proposal, run_id, now):
         evidence.get("sources", []), _iso(now), run_id=run_id)
     # A recheck cannot silently remove a previous citation from the active report.
     fields = deepcopy(proposal["proposed_fields"])
+    previous_fields = candidate.proposed_fields or {}
+    old_headquarters = previous_fields.get("locationPrecision") == "victim_headquarters"
+    new_headquarters = fields.get("locationPrecision") == "victim_headquarters"
+    old_point = previous_fields.get("latitude") is not None and previous_fields.get("longitude") is not None
+    old_named_site = not old_headquarters and previous_fields.get("locationName")
+    keep_location = (
+        (old_point and fields.get("latitude") is None and not (old_headquarters and fields.get("locationName")))
+        or (old_named_site and not fields.get("locationName"))
+        or (new_headquarters and not old_headquarters and (old_point or old_named_site))
+    )
+    if keep_location:
+        for key in ("locationName", "incidentCountry", "latitude", "longitude",
+                    "locationPrecision", "locationSource", "googleMapLocation"):
+            fields.pop(key, None)
+            if key in previous_fields:
+                fields[key] = previous_fields[key]
+        evidence.pop("mapLocation", None)
+        if previous.get("mapLocation"):
+            evidence["mapLocation"] = deepcopy(previous["mapLocation"])
     urls, keys = [], set()
     for value in [candidate.source_url, *(candidate.proposed_fields or {}).get("referenceUrls", []),
             *fields.get("referenceUrls", [])]:

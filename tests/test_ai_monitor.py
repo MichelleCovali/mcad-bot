@@ -247,6 +247,48 @@ class MonitorTests(unittest.TestCase):
             self.assertIsNone(candidate.proposed_fields["dateStart"])
             self.assertEqual(candidate.proposed_fields["datePrecision"], "month")
 
+    def test_headquarters_point_is_saved_separately_from_incident_geography(self):
+        self.enable()
+        address = "https://fictional-port.example.com/contact"
+        map_record = "https://address-register.example.edu/port-office"
+        verified = verification()
+        row = verified["candidates"][0]
+        row["fields"].update(location_name="1 Example Wharf, Example City", latitude=51.25, longitude=4.5,
+            incident_country="Netherlands", impact_area="Shore")
+        row["mapLocation"] = {"kind": "victim_headquarters", "siteSourceUrl": address, "coordinateSourceUrl": map_record}
+        row["sources"] = [source(URL_A, "authority"), source(address, "company"), source(map_record, "register")]
+        client = FakeClient(response(discovery()), response({"candidates": []}),
+            response(verified, (URL_A, address, map_record), opened=True))
+        result = run_monitor_once(self.factory, self.settings, client=client)
+        self.assertEqual(result["candidatesCreated"], 1)
+        with self.factory() as session:
+            candidate = session.scalar(select(Candidate))
+            fields = candidate.proposed_fields
+            self.assertEqual((fields["latitude"], fields["longitude"]), (51.25, 4.5))
+            self.assertEqual(fields["locationPrecision"], "victim_headquarters")
+            self.assertEqual(fields["locationSource"], map_record)
+            self.assertEqual(fields["incidentCountry"], "")
+            self.assertEqual(fields["impactArea"], "")
+            self.assertEqual(candidate.evidence["mapLocation"]["siteSourceUrl"], address)
+            self.assertEqual([item["evidenceRole"] for item in candidate.evidence["sources"]],
+                ["incident_evidence", "background", "background"])
+            self.assertEqual(candidate.verification_status, "needs_review")
+
+    def test_unopened_map_reference_does_not_pin_headquarters(self):
+        self.enable()
+        verified = verification()
+        row = verified["candidates"][0]
+        row["fields"].update(location_name="1 Example Wharf, Example City", latitude=51.25, longitude=4.5)
+        row["mapLocation"] = {"kind": "victim_headquarters", "siteSourceUrl": URL_A, "coordinateSourceUrl": URL_B}
+        result = run_monitor_once(self.factory, self.settings, client=self.happy_client(verified, opened=False))
+        self.assertEqual(result["candidatesCreated"], 1)
+        with self.factory() as session:
+            candidate = session.scalar(select(Candidate))
+            self.assertIsNone(candidate.proposed_fields["latitude"])
+            self.assertIsNone(candidate.proposed_fields["longitude"])
+            self.assertEqual(candidate.proposed_fields["locationName"], "")
+            self.assertNotIn("mapLocation", candidate.evidence)
+
     def test_missing_summary_keeps_grounded_lead_available_for_retry(self):
         self.enable()
         verified = verification()

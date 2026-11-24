@@ -2,6 +2,19 @@
 
 ## Current local accuracy validation
 
+- [x] Verify sourced incident points and headquarters references stay distinct through verification and review.
+- [x] Verify the Equinor headquarters address point and render it on the isolated local map.
+
+Equinor's official contact page and the Kartverket address record agree on Forusbeen
+50, Stavanger. The local card and map show the address point as a headquarters
+reference. The public incident notices leave the affected site and actor country
+undisclosed. The NTB interview added clarification about disruption to internal IT
+and applications. The browser confirmed the separate marker and its popup.
+379 backend tests passed with PostgreSQL and the workbook enabled. The frontend
+passed 53 tests, the build and four hosting checks. Recorded update replay passed.
+The local example uses manually verified sources. Live API behavior for the new
+location instructions still needs measurement.
+
 - [x] Verify that the card shows stored summaries and key facts and that review preserves a valid event day.
 - [x] Verify the incident field research instructions and recoverable handling of empty summaries.
 - [x] Prepare and inspect one local card populated from identified public sources.

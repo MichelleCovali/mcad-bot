@@ -88,10 +88,17 @@ SOURCE_SCHEMA = _object({
     "isPrimary": {"type": "boolean"}, "publishedAt": DATE_TEXT, "snippet": TEXT,
     "supports": TEXT_LIST, "contradicts": TEXT_LIST,
 })
+MAP_LOCATION_SCHEMA = _object({
+    "kind": {"type": "string", "enum": ["incident_site", "victim_headquarters"]},
+    "siteSourceUrl": SHORT_TEXT,
+    "coordinateSourceUrl": SHORT_TEXT,
+})
+MAP_LOCATION_SCHEMA["type"] = ["object", "null"]
 VERIFICATION_SCHEMA = _object({"candidates": {"type": "array", "maxItems": 10, "items": _object({
     "fields": _object(FIELD_TYPES), "assessment": {"type": "string", "enum": ["supported", "needs_review", "contradicted"]},
     "firstReportedAt": DATE_TEXT, "eventDate": DATE_TEXT,
     "sources": {"type": "array", "items": SOURCE_SCHEMA, "maxItems": 10},
+    "mapLocation": MAP_LOCATION_SCHEMA,
     "uncertainties": TEXT_LIST, "contradictions": TEXT_LIST,
     "development": _development_schema(relatedIncidentId={"type": ["string", "null"], "maxLength": 36},
         supportingUrls={"type": "array", "items": SHORT_TEXT, "maxItems": 10}),
@@ -347,6 +354,8 @@ def _response_result(response, schema):
         for row in result.get("candidates", []) if isinstance(result, dict) and isinstance(result.get("candidates"), list) else []:
             if isinstance(row, dict) and isinstance(row.get("development"), dict):
                 row["development"].setdefault("kind", "material_update")
+            if isinstance(row, dict) and schema is VERIFICATION_SCHEMA:
+                row.setdefault("mapLocation", None)
     _validate(result, schema)
     if result["candidates"] and not urls:
         raise AIResponseError("The response did not provide traceable web research.")
@@ -798,6 +807,35 @@ def _proposals(result, research_urls, opened_urls, run_id, now, lookback_hours, 
     return proposals
 
 
+def _record_map_location(payload, location, sources, uncertainties):
+    """Use an opened site/address source and an opened geographic source for a point."""
+    has_point = payload.get("latitude") is not None and payload.get("longitude") is not None
+    headquarters = bool(location and location["kind"] == "victim_headquarters")
+    opened = {source["url"]: source for source in sources
+        if source["openedByVerifier"] and source["supports"] and not source["contradicts"]}
+    site = opened.get(location["siteSourceUrl"]) if location else None
+    coordinates = opened.get(location["coordinateSourceUrl"]) if location else None
+    expected_role = "background" if headquarters else "incident_evidence"
+    coordinate_roles = {"background"} if headquarters else {"incident_evidence", "background"}
+    if headquarters:
+        # This proposal identifies the operator's location. The incident country
+        # and geographic impact are established separately by a reviewer.
+        payload.update(incident_country="", impact_area="", google_map_location="")
+    if (has_point and location and (payload.get("location_name") or "").strip()
+            and site and site["evidenceRole"] == expected_role and coordinates
+            and coordinates["evidenceRole"] in coordinate_roles):
+        payload.update(location_precision="victim_headquarters" if headquarters else "source_provided",
+            location_source=coordinates["url"])
+        return {**location, "siteSourceUrl": site["url"], "coordinateSourceUrl": coordinates["url"]}
+
+    if has_point or location:
+        uncertainties.append("A map point needs opened evidence for the location and coordinates.")
+    if headquarters:
+        payload["location_name"] = ""
+    payload.update(latitude=None, longitude=None, location_precision="unknown", location_source="")
+    return None
+
+
 def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback_hours, *, strict_window=False):
     proposals = []
     for row in result["candidates"]:
@@ -811,6 +849,15 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
             raise AIResponseError("A researched candidate is missing its title.")
         if not isinstance(fields.get("summary"), str) or not fields["summary"].strip():
             raise AIResponseError("A researched candidate is missing its incident summary.")
+        from .editorial import _publisher, _reference_key
+        location = row.get("mapLocation")
+        headquarters_references = set()
+        if location and location["kind"] == "victim_headquarters":
+            for name in ("siteSourceUrl", "coordinateSourceUrl"):
+                try:
+                    headquarters_references.add(_reference_key(_public_url(location[name])))
+                except ValueError:
+                    continue
         sources = []
         for source in row["sources"]:
             url = _public_url(source["url"])
@@ -822,7 +869,11 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
             if strict_window and published and published > now:
                 # Later corroboration cannot establish an as-of-cutoff result.
                 continue
-            sources.append({**source, "url": url, "openedByVerifier": url in opened_urls})
+            checked = {**source, "url": url, "openedByVerifier": url in opened_urls}
+            # Address and map references always remain background evidence.
+            if _reference_key(url) in headquarters_references:
+                checked["evidenceRole"] = "background"
+            sources.append(checked)
         if not sources:
             raise AIResponseError("A researched candidate has no source evidence.")
         cutoff = now - timedelta(hours=lookback_hours)
@@ -835,7 +886,6 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
         if strict_window and freshness == "unknown":
             uncertainties.append("Reporting time cannot establish inclusion in the exact reporting window; confirm publication timing before treating this as an in-window finding.")
         assessment = row["assessment"]
-        from .editorial import _publisher, _reference_key
         aliases = {}
         for source in sources:
             aliases.setdefault(_reference_key(source["url"]), []).append(source)
@@ -897,17 +947,18 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
             if dates["date_precision"] != "range":
                 dates.update(date_start=reported_event, date_text=reported_event, date_precision="day")
         payload.update(dates)
+        map_location = _record_map_location(payload, location, sources, uncertainties)
         payload.update({"description": payload.get("summary") or "", "source_url": sources[0]["url"],
             "reference_urls": list(dict.fromkeys(source["url"] for source in sources)),
-            "sources": [{"url": source["url"], "short_name": source["title"], "raw_text": source["snippet"]} for source in sources],
-            "location_precision": "source_provided" if payload.get("latitude") is not None else "unknown",
-            "location_source": sources[0]["url"] if payload.get("latitude") is not None else ""})
+            "sources": [{"url": source["url"], "short_name": source["title"], "raw_text": source["snippet"]} for source in sources]})
         # normalize_payload is the same boundary used by reviewed publication; no internal model fields enter it.
         proposed_fields = {camel_case(key): value for key, value in payload.items()}
         evidence = {"assessment": assessment, "sourceRoleVersion": 1,
             "checkedAt": iso(utcnow()), "firstReportedAt": row["firstReportedAt"],
             "eventDate": row["eventDate"], "sources": sources, "uncertainties": uncertainties,
             "contradictions": row["contradictions"], "searchUrls": sorted(research_urls)}
+        if map_location:
+            evidence["mapLocation"] = map_location
         if strict_window:
             evidence["exactReportingWindow"] = {"start": iso(cutoff), "end": iso(now)}
         if material_update:
@@ -1450,8 +1501,16 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             "incident facts each page establishes. Write a concise nonblank summary of what happened, what was "
             "affected and the documented impact or response, attributing single-origin or disputed claims. "
             "Use eventDate as YYYY-MM-DD only for a sourced incident day, never as the date an article appeared. "
-            "Separate victim country from incident location. An operator profile can establish its maritime "
-            "connection, but cannot identify an affected asset or establish attack impact. Keep unreported or "
+            "Separate victim country from incident location. For a map point, open the source that identifies "
+            "the affected site and a source that provides the matching coordinates. Use mapLocation.kind "
+            "incident_site with both cited URLs. If the actual site remains undisclosed and the victim is an "
+            "organisation, look for its public headquarters address in its official contact material and "
+            "the corresponding coordinates in an authoritative address/map record. Use mapLocation.kind "
+            "victim_headquarters, location_name for the headquarters address, and code both reference sources "
+            "as background. Do not derive incident_country or impact_area from the headquarters. A press "
+            "dateline, office photo or business profile cannot establish where an incident happened. If a "
+            "specific incident site is known, keep it even when coordinates are missing. Return null mapLocation "
+            "and null latitude/longitude if a point cannot be sourced. Keep unreported or "
             "inapplicable fields null and note important gaps. Do not invent dates, coordinates, actor attribution, "
             "curator QA or reference numbers. Use at most four sources per lead and short concrete excerpts. "
             "Return at most maxCandidates for human review."

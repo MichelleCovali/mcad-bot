@@ -93,6 +93,14 @@ Retain a supported event day through web review, separately from first publicati
 The public card displays the saved summary and available key facts. Legacy descriptions
 remain available as a fallback.
 
+When researching location, prefer the actual affected vessel, port, facility or area
+established by incident reporting. For a corporate incident with an undisclosed site,
+verification can propose a separately labelled headquarters reference with an opened
+source identifying the headquarters and an opened source for the public address point.
+These references establish map context. They supply neither incident-location evidence
+nor an independent origin for the attack. A headquarters marker never supplies the
+incident country or impact area. Preserve a known incident site during later rechecks.
+
 Verify the complete research-to-review-to-history path with isolated fixtures and a
 replay of recorded real model responses against clearly labelled seeded originals.
 Distinguish seeded/replayed proof from a fresh live corroboration result. Keep the

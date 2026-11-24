@@ -94,6 +94,27 @@ def test_recheck_keeps_omitted_evidence_without_claiming_a_fresh_open(factory):
         assert row.verification_status == "needs_review"
 
 
+def test_recheck_does_not_replace_known_incident_site_with_headquarters(factory):
+    identifier = add_candidate(factory)
+    facility = {"locationName": "Fictional Container Terminal", "latitude": 51.1, "longitude": 4.2,
+        "locationPrecision": "source_provided", "locationSource": FIRST, "incidentCountry": "Netherlands"}
+    with factory.begin() as session:
+        candidate = session.get(Candidate, identifier)
+        candidate.proposed_fields = {**candidate.proposed_fields, **facility}
+    incoming = proposal()
+    incoming["proposed_fields"].update(locationName="Fictional Headquarters", latitude=52.1, longitude=5.2,
+        locationPrecision="victim_headquarters", locationSource=SECOND)
+    incoming["evidence"]["mapLocation"] = {"kind": "victim_headquarters", "siteSourceUrl": FIRST,
+        "coordinateSourceUrl": SECOND}
+    bind_followups([incoming], selected(factory))
+    with factory.begin() as session:
+        assert persist_followup(session, incoming, new_run(session), NOW) == "updated"
+    with factory() as session:
+        candidate = session.get(Candidate, identifier)
+        assert {key: candidate.proposed_fields[key] for key in facility} == facility
+        assert "mapLocation" not in candidate.evidence
+
+
 def test_selects_recent_unresolved_drafts_and_flags_unknown_freshness(factory):
     identifier = add_candidate(factory, evidence={"checkedAt": iso(NOW - timedelta(hours=8)),
         "eventDate": None, "firstReportedAt": None, "sources": [{"url": FIRST}]})

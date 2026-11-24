@@ -116,17 +116,42 @@ def normalize_payload(payload, existing=None):
     effective_end = values.get("year_end", getattr(existing, "year_end", None))
     if effective_year and effective_end and effective_end < effective_year:
         raise ValueError("year_end cannot precede year")
-    if "latitude" in values or "longitude" in values:
-        if "latitude" not in values or "longitude" not in values:
-            raise ValueError("latitude and longitude must be supplied together")
-        lat, lng = values["latitude"], values["longitude"]
+    coordinate_fields = {"latitude", "longitude"}
+    supplied_coordinates = coordinate_fields.intersection(values)
+    if supplied_coordinates and supplied_coordinates != coordinate_fields:
+        raise ValueError("latitude and longitude must be supplied together")
+    previous_precision = getattr(existing, "location_precision", None)
+    precision = values.get("location_precision", previous_precision)
+    is_headquarters = precision == "victim_headquarters"
+    if previous_precision == "victim_headquarters" and not is_headquarters:
+        if not supplied_coordinates:
+            raise ValueError("Replace or clear both headquarters coordinates when changing the location accuracy.")
+        # The old address and source refer to the headquarters point.
+        values.setdefault("location_name", "")
+        values.setdefault("location_source", "")
+    if supplied_coordinates or is_headquarters:
+        lat = values.get("latitude", getattr(existing, "latitude", None))
+        lng = values.get("longitude", getattr(existing, "longitude", None))
         if (lat is None) != (lng is None):
             raise ValueError("latitude and longitude must both be null or both numbers")
+        if is_headquarters and lat is None:
+            raise ValueError("A headquarters reference requires latitude and longitude.")
         if lat is not None:
-            for key, limit in [("latitude", 90), ("longitude", 180)]:
-                value = values[key]
-                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or abs(value) > limit:
+            for key, value, limit in [("latitude", lat, 90), ("longitude", lng, 180)]:
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or abs(value) > limit or not math.isfinite(value):
                     raise ValueError(f"{key} is outside its valid coordinate range")
+    if is_headquarters:
+        name = values.get("location_name", getattr(existing, "location_name", ""))
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("A headquarters reference requires a headquarters address.")
+        try:
+            source = safe_url(values.get("location_source", getattr(existing, "location_source", "")))
+        except ValueError:
+            source = None
+        if not source:
+            raise ValueError("A headquarters reference requires an HTTP(S) location source.")
+        if "location_source" in values:
+            values["location_source"] = source
     if "status" in values and values["status"] not in {"pending", "published"}:
         raise ValueError("status must be pending or published")
     if "source_url" in values:

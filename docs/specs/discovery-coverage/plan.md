@@ -26,3 +26,8 @@ Incident details: inspect the saved preview and captured reports, expand the exi
 verification instructions to cover core workbook fields, validate a summary and event
 date precision, and check the card and review flow with local data. Use public primary
 sources to prepare one populated incident example with attributed claims and known gaps.
+
+Location context: retain the existing coordinate fields and distinguish headquarters by
+the recorded precision. Require a reviewed, attributed address point. Label the marker
+and the incident view accordingly, and verify one public address against its official
+register before inspecting the local map.
