@@ -72,7 +72,12 @@ const catalogFields = {
   method: "methods",
 };
 
-function EvidenceDetails({ candidate }) {
+export function SourceUpdateNotice({ candidate }) {
+  if (!candidate.evidence?.sourceOnlyUpdate && candidate.evidence?.materialUpdate?.kind !== "source_update") return null;
+  return <p className="admin-help">Additional source for an existing incident. Review the new evidence; leave factual fields unselected to add sources only.</p>;
+}
+
+export function EvidenceDetails({ candidate }) {
   const evidence = candidate.evidence;
   if (
     !evidence ||
@@ -102,6 +107,7 @@ function EvidenceDetails({ candidate }) {
       <dl className="detail-fields">
         {[
           ["Checked", evidence.checkedAt],
+          ["Evidence added", evidence.lastEvidenceAddedAt],
           ["First reported", evidence.firstReportedAt],
           ["Event date", evidence.eventDate],
         ].map(
@@ -579,6 +585,7 @@ export function AdminPanel({ client, canCreate, onChanged }) {
                 <>
                   <h2 ref={reportHeading} tabIndex={-1}>{selected.title}</h2>
                   <p>{selected.status === "pending" ? "Awaiting review" : selected.status === "rejected" ? "Rejected" : selected.relationshipType === "update" ? "Applied as an update" : "Approved"}</p>
+                  <SourceUpdateNotice candidate={selected} />
                   <p>{selected.summary || "No summary provided."}</p>
                   {safeReferenceUrl(selected.sourceUrl) && (
                     <p><a href={safeReferenceUrl(selected.sourceUrl)} target="_blank" rel="noopener noreferrer">Read main source</a></p>
