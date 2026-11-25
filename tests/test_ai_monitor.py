@@ -207,6 +207,42 @@ class MonitorTests(unittest.TestCase):
         with self.factory() as session:
             self.assertEqual(session.scalar(select(Candidate)).verification_status, "needs_review")
 
+    def test_literal_colon_citation_matches_the_encoded_opened_url(self):
+        self.enable()
+        cited = "https://independent-report.example.net/exchange:SYMBOL/report"
+        opened = cited.replace("exchange:", "exchange%3A")
+        checked = verification()
+        checked["candidates"][0]["sources"][1]["url"] = cited
+        client = FakeClient(response(discovery()), response({"candidates": []}),
+            response(checked, (URL_A, opened), opened=True))
+        run = run_monitor_once(self.factory, self.settings, client=client)
+        self.assertEqual(run["candidatesCreated"], 1)
+        with self.factory() as session:
+            candidate = session.scalar(select(Candidate))
+            self.assertEqual(candidate.verification_status, "supported")
+            self.assertEqual(candidate.evidence["sources"][1]["url"], opened)
+
+    def test_missing_point_uses_remaining_budget_and_keeps_incident_facts(self):
+        from test_location_research import ADDRESS, CONTACT, result
+
+        self.enable(maxToolCalls=30)
+        checked = verification()
+        checked["candidates"][0]["fields"].update(victim_country="Netherlands", location_name="Unverified hint")
+        client = self.happy_client(checked)
+        client.responses.append(response(result(), (CONTACT, ADDRESS), opened=True))
+        run = run_monitor_once(self.factory, self.settings, client=client)
+        self.assertEqual(run["candidatesCreated"], 1)
+        self.assertEqual(run["coverage"]["verification"]["locationLookup"], "mapped")
+        self.assertEqual(client.requests[-1]["max_tool_calls"], 8)
+        with self.factory() as session:
+            candidate = session.scalar(select(Candidate))
+            self.assertEqual(candidate.verification_status, "supported")
+            self.assertEqual(candidate.summary, "Synthetic reviewed facts only.")
+            self.assertEqual(candidate.proposed_fields["locationPrecision"], "victim_headquarters")
+            self.assertEqual(candidate.proposed_fields["locationSource"], ADDRESS)
+            self.assertEqual(candidate.proposed_fields["incidentCountry"], "Netherlands")
+            self.assertEqual(session.scalar(select(AIRun)).stages[-1]["pass"], "map_location")
+
     def test_named_month_from_provider_keeps_the_same_numeric_month(self):
         from calendar import month_name
         self.enable()

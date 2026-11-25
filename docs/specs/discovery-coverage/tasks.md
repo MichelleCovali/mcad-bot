@@ -2,6 +2,22 @@
 
 ## Current local accuracy validation
 
+- [x] Verify live enrichment of one seeded link without prefilled facts or location data.
+
+25 November local probe: the normal verifier received one supplied Equinor URL and
+returned the summary, dates at the available precision, operator, impact, response and
+source evidence. One attempt cited a page outside its trace. The second opened the
+operator and regulator statements but a percent-encoded path colon failed the original
+trace check. Replaying that real response through the corrected validator saved a pending
+draft with two independent incident origins. A separate live location pass opened the
+company contact page and returned its headquarters address, which the worker resolved
+through Kartverket. The coordinates viewed in the local review form are marked as a
+headquarters reference. The affected site and actor country remain unreported. The
+captured verifier response also retains its initial unsuccessful coordinate search note.
+No incidents were published or notifications queued. Discovery received a seeded link
+for this probe, so this result measures enrichment and does not establish discovery recall.
+The isolated suite passed 407 tests with PostgreSQL and the private workbook enabled.
+
 - [x] Verify sourced incident points and headquarters references stay distinct through verification and review.
 - [x] Verify the Equinor headquarters address point and render it on the isolated local map.
 
@@ -12,8 +28,7 @@ undisclosed. The NTB interview added clarification about disruption to internal 
 and applications. The browser confirmed the separate marker and its popup.
 379 backend tests passed with PostgreSQL and the workbook enabled. The frontend
 passed 53 tests, the build and four hosting checks. Recorded update replay passed.
-The local example uses manually verified sources. Live API behavior for the new
-location instructions still needs measurement.
+This earlier local example used manually verified sources.
 
 - [x] Verify that the card shows stored summaries and key facts and that review preserves a valid event day.
 - [x] Verify the incident field research instructions and recoverable handling of empty summaries.

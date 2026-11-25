@@ -31,3 +31,15 @@ Location context: retain the existing coordinate fields and distinguish headquar
 the recorded precision. Require a reviewed, attributed address point. Label the marker
 and the incident view accordingly, and verify one public address against its official
 register before inspecting the local map.
+
+Live analysis: run the normal verifier with a single seeded public URL and no supplied
+incident fields. Measure what enters the review queue and inspect the provider trace.
+If a returned citation is absent from the trace, require the verifier to open its exact
+references and replace unavailable claims before returning a draft. Match equivalent
+path encodings without losing the tool's original URL. Spend the unused verification
+tool allowance on a single focused location check when normal verification has no
+point. If browser research finds an exact public headquarters address but cannot
+verify coordinates, resolve Norwegian addresses through Kartverket using only the
+public street address, postcode and municipality returned by the verifier. Reject
+ambiguous and mismatched records. Keep publication and scheduled monitoring separate
+from the isolated probe.

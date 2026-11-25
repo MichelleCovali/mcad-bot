@@ -101,6 +101,16 @@ These references establish map context. They supply neither incident-location ev
 nor an independent origin for the attack. A headquarters marker never supplies the
 incident country or impact area. Preserve a known incident site during later rechecks.
 
+If normal verification finds the incident facts but lacks a map point, use remaining
+web actions for a focused location lookup for at most one report per run. Apply only
+verified location fields and their references, preserving the incident assessment and
+facts. An empty or failed location lookup leaves the verified report available for review.
+If a public headquarters street address is found in opened official material without a
+verified point, a supported national address register can resolve that exact street,
+postcode and municipality. Keep the register link and company address as background
+references. Start with the Norwegian address register and retain open-web research
+for worldwide incident discovery.
+
 Verify the complete research-to-review-to-history path with isolated fixtures and a
 replay of recorded real model responses against clearly labelled seeded originals.
 Distinguish seeded/replayed proof from a fresh live corroboration result. Keep the

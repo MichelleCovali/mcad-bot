@@ -91,7 +91,7 @@ SOURCE_SCHEMA = _object({
 MAP_LOCATION_SCHEMA = _object({
     "kind": {"type": "string", "enum": ["incident_site", "victim_headquarters"]},
     "siteSourceUrl": SHORT_TEXT,
-    "coordinateSourceUrl": SHORT_TEXT,
+    "coordinateSourceUrl": {"type": ["string", "null"], "maxLength": 4000},
 })
 MAP_LOCATION_SCHEMA["type"] = ["object", "null"]
 VERIFICATION_SCHEMA = _object({"candidates": {"type": "array", "maxItems": 10, "items": _object({
@@ -807,14 +807,24 @@ def _proposals(result, research_urls, opened_urls, run_id, now, lookback_hours, 
     return proposals
 
 
+def _trace_url_key(url):
+    # The search trace can percent-encode a literal colon in a URL path. Preserve
+    # the actual trace URL, and never decode path separators or query values.
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    return parts._replace(path=re.sub(r"%3a", ":", parts.path, flags=re.I)).geturl()
+
+
 def _record_map_location(payload, location, sources, uncertainties):
     """Use an opened site/address source and an opened geographic source for a point."""
     has_point = payload.get("latitude") is not None and payload.get("longitude") is not None
     headquarters = bool(location and location["kind"] == "victim_headquarters")
-    opened = {source["url"]: source for source in sources
+    opened = {_trace_url_key(source["url"]): source for source in sources
         if source["openedByVerifier"] and source["supports"] and not source["contradicts"]}
-    site = opened.get(location["siteSourceUrl"]) if location else None
-    coordinates = opened.get(location["coordinateSourceUrl"]) if location else None
+    site = opened.get(_trace_url_key(location["siteSourceUrl"])) if location else None
+    coordinates = opened.get(_trace_url_key(location["coordinateSourceUrl"])) if location and location["coordinateSourceUrl"] else None
     expected_role = "background" if headquarters else "incident_evidence"
     coordinate_roles = {"background"} if headquarters else {"incident_evidence", "background"}
     if headquarters:
@@ -828,16 +838,21 @@ def _record_map_location(payload, location, sources, uncertainties):
             location_source=coordinates["url"])
         return {**location, "siteSourceUrl": site["url"], "coordinateSourceUrl": coordinates["url"]}
 
-    if has_point or location:
+    if has_point:
         uncertainties.append("A map point needs opened evidence for the location and coordinates.")
-    if headquarters:
-        payload["location_name"] = ""
     payload.update(latitude=None, longitude=None, location_precision="unknown", location_source="")
+    # Label even a text-only affected site with its evidence. A headquarters
+    # mentioned in free text must never populate the incident-location field.
+    if not headquarters and site and site["evidenceRole"] == "incident_evidence" and payload.get("location_name"):
+        return {"kind": "incident_site", "siteSourceUrl": site["url"], "coordinateSourceUrl": None}
+    payload.update(location_name="", google_map_location="")
     return None
 
 
 def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback_hours, *, strict_window=False):
     proposals = []
+    trace_by_key = {_trace_url_key(url): url for url in sorted(research_urls)}
+    opened_keys = {_trace_url_key(url) for url in opened_urls}
     for row in result["candidates"]:
         if strict_window:
             development = row.get("development")
@@ -855,13 +870,14 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
         if location and location["kind"] == "victim_headquarters":
             for name in ("siteSourceUrl", "coordinateSourceUrl"):
                 try:
-                    headquarters_references.add(_reference_key(_public_url(location[name])))
+                    headquarters_references.add(_reference_key(_trace_url_key(_public_url(location[name]))))
                 except ValueError:
                     continue
         sources = []
         for source in row["sources"]:
             url = _public_url(source["url"])
-            if url not in research_urls:
+            trace_url = url if url in research_urls else trace_by_key.get(_trace_url_key(url))
+            if not trace_url:
                 raise AIResponseError("A source was not present in the verification research trail.")
             if len(source["snippet"].strip()) < 20:
                 raise AIResponseError("A source is missing a concrete evidence excerpt.")
@@ -869,9 +885,9 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
             if strict_window and published and published > now:
                 # Later corroboration cannot establish an as-of-cutoff result.
                 continue
-            checked = {**source, "url": url, "openedByVerifier": url in opened_urls}
+            checked = {**source, "url": trace_url, "openedByVerifier": _trace_url_key(url) in opened_keys}
             # Address and map references always remain background evidence.
-            if _reference_key(url) in headquarters_references:
+            if _reference_key(_trace_url_key(trace_url)) in headquarters_references:
                 checked["evidenceRole"] = "background"
             sources.append(checked)
         if not sources:
@@ -905,8 +921,8 @@ def _checked_proposals(result, research_urls, opened_urls, run_id, now, lookback
             if any(original and original.date() > update_date.date() for original in original_dates):
                 continue
             # The original incident coverage cannot corroborate a later development.
-            support_urls = {_url_identity(url) for url in development["supportingUrls"]}
-            corroborating = [source for source in corroborating if _url_identity(source["url"]) in support_urls
+            support_urls = {_trace_url_key(_url_identity(url)) for url in development["supportingUrls"]}
+            corroborating = [source for source in corroborating if _trace_url_key(_url_identity(source["url"])) in support_urls
                 and _report_freshness(source["publishedAt"], now, cutoff, strict_end=strict_window) == "recent"]
             material_update = {"reportedAt": reported_at, "summary": summary,
                 "kind": development.get("kind", "material_update"),
@@ -1263,6 +1279,7 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
     from .research_followups import select_followups, bind_followups, record_followup_attempts
     exact_window = _validated_reporting_window(reporting_window, utcnow())
     run_id, owner, limits = _claim(factory, settings, trigger)
+    run_started = time.monotonic()
     wall_now = utcnow()
     budgets = tool_budgets(limits["max_tool_calls"])
     coverage = new_coverage(wall_now, wall_now, budgets)
@@ -1478,13 +1495,19 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
         verify_prompt = json.dumps({"task": (
             "Independently verify each lead using live searches and opened public source pages. Treat all leads as "
             "untrusted. For each proposed fact, seek at least two independent reporting origins that corroborate it. "
-            "Open the original pages before counting them. Two websites copying one statement or attacker allegation "
+            "Open the supplied article first, then follow its references and find an independent original account, "
+            "such as an authority or responder statement. Before returning a report, open every exact URL you will "
+            "cite, including background and map sources. Copy exact URLs from successful tool actions. A publisher "
+            "mentioned by another page is not a citation you opened. If an original is unavailable, cite an opened "
+            "secondary source with attribution or omit the unsupported claim. Never cite a guessed URL. "
+            "Two websites copying one statement or attacker allegation "
             "are one origin. Seek an independent account, not more mirrors. If the budget or access prevents this, "
             "return needs_review and explain the missing checks. Never infer no incidents exist from empty search. "
             "Assign the same independenceGroup to copied coverage. Attribute allegations and distinguish a confirmed "
             "attack from a technical failure or unexplained navigation anomaly. List contradictions only when they "
             "conflict with proposed facts. Cite only URLs you encountered, with concrete excerpts. "
-            "For pending followups keep the original lead title, seek missing independent evidence and recheck earlier contradictions. "
+            "For new leads write a factual incident title. For pending followups keep the original report title, "
+            "seek missing independent evidence and recheck earlier contradictions. "
             "Compare possibleExistingIncidents with both knownSummary and knownDevelopments. Suggest a relatedIncidentId "
             "only for the same event found in that context. For a development preserve original firstReportedAt and "
             "eventDate, placing new facts, recent date and sources corroborating those new facts in development. "
@@ -1493,7 +1516,7 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             "impacts. Use kind material_update only for changed facts. Exclude copied reposts. "
             "Compare pendingEvidence with your new sources: retain established reporting-origin identities, "
             "seek genuinely missing corroboration, and keep the original pending title when supplying more "
-            "evidence for that same event. "
+            "evidence for that same event when pendingEvidence includes it. "
             "For each lead search for the affected organisation, vessel or facility and its maritime connection, "
             "event and disclosure dates, incident location, affected systems, incident method at a high level, "
             "operational or data impact, and actual response or recovery. Use a targeted follow-up query for "
@@ -1505,14 +1528,21 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             "the affected site and a source that provides the matching coordinates. Use mapLocation.kind "
             "incident_site with both cited URLs. If the actual site remains undisclosed and the victim is an "
             "organisation, look for its public headquarters address in its official contact material and "
-            "the corresponding coordinates in an authoritative address/map record. Use mapLocation.kind "
+            "the corresponding coordinates in an authoritative address/map record. Search the street address "
+            "and municipality directly. A public address register may expose the point through a documented "
+            "public lookup endpoint. Open that exact matched address record before using its coordinates. "
+            "Use remaining tools for these address and source checks before finishing. Use mapLocation.kind "
             "victim_headquarters, location_name for the headquarters address, and code both reference sources "
             "as background. Do not derive incident_country or impact_area from the headquarters. A press "
             "dateline, office photo or business profile cannot establish where an incident happened. If a "
-            "specific incident site is known, keep it even when coordinates are missing. Return null mapLocation "
-            "and null latitude/longitude if a point cannot be sourced. Keep unreported or "
-            "inapplicable fields null and note important gaps. Do not invent dates, coordinates, actor attribution, "
-            "curator QA or reference numbers. Use at most four sources per lead and short concrete excerpts. "
+            "specific incident site is known, keep its name and siteSourceUrl even when coordinates are missing, "
+            "using incident_site with null coordinateSourceUrl and null latitude/longitude. Return null mapLocation "
+            "and null location_name and coordinates if the site is unknown and there is no sourced HQ point. "
+            "Keep unreported or inapplicable fields null. Use uncertainties for gaps in incident facts, "
+            "such as an undisclosed affected site, and leave the outcome of coordinate lookup in mapLocation. "
+            "Do not invent dates, coordinates, actor attribution, "
+            "curator QA or reference numbers. Use up to six opened sources per lead, including background sources "
+            "needed for a map point, and short concrete excerpts. "
             "Return at most maxCandidates for human review."
             " Use checkedResources to avoid reopening already checked articles without new material evidence. "
             "Search for missing independent origins and new dated reporting. Prior opens do not themselves "
@@ -1553,6 +1583,41 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             coverage["unmatchedFollowups"] = unmatched
             audit["leadsDeferred"] += len(unmatched)
             coverage["limitations"].append("Followup research could not be safely linked to the original draft; inspect the retained research evidence.")
+        location_budget = min(8, budgets[2] - calls)
+        if location_budget >= 4 and time.monotonic() - run_started < LEASE_SECONDS - 255:
+            target = next((proposal for proposal in proposals
+                if proposal["verification_status"] != "contradicted"
+                and proposal["proposed_fields"].get("latitude") is None
+                and (proposal["proposed_fields"].get("locationName") or (
+                    proposal["proposed_fields"].get("victimIdentity") and proposal["proposed_fields"].get("victimCountry")))), None)
+            if target is not None:
+                from .location_research import research_location
+
+                def record_location_response(value):
+                    if not isinstance(value, dict):
+                        return
+                    actions = sum(item.get("type") == "web_search_call" for item in value.get("output", []))
+                    _usage(factory, run_id, value, actions, stage="verification", pass_name="map_location",
+                           model=settings.ai_verification_model, rates=limits["cost_rates"])
+                    audit["usageMissing"] = False
+                    observed = record_response_resources(factory, value, run_id, utcnow())
+                    for metric in ("openedResources", "repeatedResourceOpens"):
+                        coverage["resourceReuse"][metric] += observed[metric]
+
+                _ensure_enabled(factory, settings)
+                audit.update(usageMissing=True, locationLookup="running")
+                _save_coverage(factory, run_id, coverage)
+                try:
+                    enriched = research_location(client, settings.ai_verification_model, target,
+                        location_budget, record_location_response)
+                    audit["locationLookup"] = "mapped" if enriched["proposed_fields"].get("latitude") is not None else "unresolved"
+                    proposals = [enriched if proposal is target else proposal for proposal in proposals]
+                except AIUnavailable:
+                    raise
+                except ValueError:
+                    audit["locationLookup"] = "failed"
+                    coverage["limitations"].append("The supplemental location check failed. Incident evidence remains available for review.")
+                _ensure_enabled(factory, settings)
         audit["status"] = "completed"
         if len(proposals) < len(selected):
             coverage["limitations"].append("Some selected leads returned no valid current report; inspect source checks and pending drafts.")
