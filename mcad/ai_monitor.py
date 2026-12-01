@@ -21,7 +21,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from .models import AIConfig, AIRun, Candidate, DiscoveryCache, Incident, IncidentSource, WorkerLease, utcnow
+from .models import DEFAULT_MAX_TOOL_CALLS, AIConfig, AIRun, Candidate, DiscoveryCache, Incident, IncidentSource, WorkerLease, utcnow
 from .service import camel_case, iso, normalize_payload, safe_url
 from .research_coverage import coverage_today, new_coverage, tool_budgets, trace_queries
 from .research_windows import plan_window
@@ -135,7 +135,7 @@ def _insert_ignore(session, model, values, keys):
 
 def _config(session):
     _insert_ignore(session, AIConfig, {"id": 1, "enabled": False, "runs_per_day": 3,
-        "lookback_hours": 48, "max_candidates": 5, "max_tool_calls": 30, "updated_at": utcnow()}, ["id"])
+        "lookback_hours": 48, "max_candidates": 5, "max_tool_calls": DEFAULT_MAX_TOOL_CALLS, "updated_at": utcnow()}, ["id"])
     return session.get(AIConfig, 1)
 
 

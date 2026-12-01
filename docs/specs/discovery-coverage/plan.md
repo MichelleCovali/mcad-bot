@@ -32,6 +32,12 @@ the recorded precision. Require a reviewed, attributed address point. Label the 
 and the incident view accordingly, and verify one public address against its official
 register before inspecting the local map.
 
+60-action default: update the initial monitor setting and verify that settings already
+saved in an existing database survive upgrade. Lock an Amsterdam-day reporting window
+and an independently researched reference sample before the unseeded local run. Compare
+discovery, evidence checks, saved drafts, and cost against the sample. Leave the feature
+PR in draft and keep scheduled monitoring paused during evaluation.
+
 Live analysis: run the normal verifier with a single seeded public URL and no supplied
 incident fields. Measure what enters the review queue and inspect the provider trace.
 If a returned citation is absent from the trace, require the verifier to open its exact

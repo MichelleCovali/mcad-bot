@@ -33,10 +33,11 @@ saved drafts use their independent missing-evidence followup policy.
 On upgrade, legacy failed fixed-lookback runs do not pin the first automatic window;
 their deferred work survives separately. Failed automatic windows do retain their range.
 
-New configurations default to 30 actions per run, configurable up to 60. Existing
-budgets remain explicit; apply the raised allowance to the local pilot, leaving
-production and main unchanged. The administration explains the automatic window and
-shows reuse statistics without a manual lookback control.
+Agreed 1 December: default new configurations to 60 web actions per run. Keep the
+60-action ceiling and respect saved budgets in existing configurations. Verify the
+new default through a fresh, unseeded local run and compare its output with a separately
+researched time window. The expired pilot remains paused. The administration explains
+the automatic window and shows reuse statistics without a manual lookback control.
 
 - Perform a primary discovery and a complementary gap search, even if the primary
   search is empty. Use different maritime categories, regions and local-language

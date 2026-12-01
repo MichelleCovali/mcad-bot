@@ -73,13 +73,16 @@ def seed_checkpoint(factory, instant, *, deferred=()):
         session.add(AIRun(status="completed", started_at=instant, finished_at=instant, coverage=coverage))
 
 
-def test_new_installation_gets_30_actions_and_accepts_up_to_60(monitor):
+def test_new_installation_uses_60_actions_within_shared_budget(monitor):
     factory, settings = monitor
-    assert get_monitor_status(factory, settings)["maxToolCalls"] == 30
-    assert update_monitor_settings(factory, settings, {"maxToolCalls": 60})["maxToolCalls"] == 60
+    assert get_monitor_status(factory, settings)["maxToolCalls"] == 60
     with pytest.raises(ValueError):
         update_monitor_settings(factory, settings, {"maxToolCalls": 61})
-    assert get_monitor_status(factory, settings)["maxToolCalls"] == 60
+    reported = NOW - timedelta(hours=1)
+    client = FakeClient(search(found_at(reported)), search(gap=True), response(verified_at(reported), opened=True))
+    result = run_at(monitor, NOW, client)
+    assert result["status"] == "completed" and result["candidatesCreated"] == 1
+    assert [request["max_tool_calls"] for request in client.requests] == [10, 10, 40]
 
 
 def test_old_rediscovered_article_cannot_expand_the_incremental_window(monitor):

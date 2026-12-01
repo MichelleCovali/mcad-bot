@@ -2,6 +2,15 @@
 
 ## Current local accuracy validation
 
+- [x] Default new monitor configurations to 60 actions and verify saved budgets survive upgrades.
+- [ ] Run the default 60-action worker against a sealed reference for 1 December and audit its sources, drafts and usage.
+
+The initial 60-action setting sends 10, 10 and 40 actions to discovery, the gap pass
+and verification. The upgrade test retains an existing 15-action configuration.
+The isolated suite passed 407 backend tests with PostgreSQL 17 and the private workbook,
+23 subtests, 53 frontend tests, the production build and four hosting checks. The local
+Docker daemon was unavailable for the container smoke test.
+
 - [x] Verify live enrichment of one seeded link without prefilled facts or location data.
 
 25 November local probe: the normal verifier received one supplied Equinor URL and

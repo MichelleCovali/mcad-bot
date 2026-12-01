@@ -2,7 +2,7 @@
 
 from sqlalchemy import inspect, select, text
 
-from mcad.models import AIConfig, SchemaVersion, utcnow
+from mcad.models import DEFAULT_MAX_TOOL_CALLS, AIConfig, SchemaVersion, utcnow
 from .v0001_initial import upgrade as initial_schema
 from .v0002_candidate_feedback import upgrade as candidate_feedback
 from .v0003_ai_monitor import upgrade as ai_monitor
@@ -53,4 +53,5 @@ def migrate(engine):
         # Frozen v3 seeds the original allowance. Only a brand-new database gets
         # today's default; upgrades preserve the administrator's explicit budget.
         if not applied:
-            connection.execute(AIConfig.__table__.update().where(AIConfig.id == 1).values(max_tool_calls=30))
+            connection.execute(AIConfig.__table__.update().where(AIConfig.id == 1)
+                .values(max_tool_calls=DEFAULT_MAX_TOOL_CALLS))

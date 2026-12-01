@@ -26,7 +26,7 @@ stage and before candidate storage. It cannot cancel a provider request already 
 
 Settings allow **3, 4, or 6 runs per day** (intervals of 8, 6, or 4 hours),
 1–10 discovery proposals per pass, and 2–60 web tool calls per run. New installations
-default to 3 runs/day, 5 candidates and 30 actions. Upgrades preserve existing action
+default to 3 runs/day, 5 candidates and 60 actions. Upgrades preserve existing action
 allowances; changing a local pilot does not change production settings.
 The reporting window is automatic. The first collection covers the UTC day and at
 least one scheduled interval plus overlap. Subsequent runs continue from the last
