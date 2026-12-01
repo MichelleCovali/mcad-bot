@@ -1,9 +1,8 @@
 # MCAD development
 
-- Current user constraint (23 November 2026): keep this work on the feature branch and
-  keep PR #5 in draft while real local discovery is evaluated. Do not merge into main
-  or deploy this work during local validation. Automated checks alone do not establish
-  discovery accuracy or completeness.
+- The user authorized release of PR #5 to `main` on 1 December 2026, following the
+  local discovery evaluation. Use the existing review and CI workflow for future
+  changes. Automated checks alone do not establish discovery accuracy or completeness.
 
 - Before implementation, read the [constitution](docs/constitution.md) and the relevant feature specification. Confirm which proposed requirements have been agreed. Use the [project overview](docs/project-overview.md) to find the current implementation and test setup.
 - Inspect existing code, migrations, tests, and local changes before proposing replacements. Follow the agreed plan, preserve unrelated behavior and edits, and report conflicts between the specification and implementation.
