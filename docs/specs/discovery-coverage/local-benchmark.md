@@ -73,3 +73,69 @@ Sources: [Red Sea Marine Services allegation](https://skylancesecurity.com/brief
 [Port of Altamira records](https://puertoaltamira.com.mx/upl/sec/Informe_Consolidado_Ver_Publica.pdf),
 [Santos recovery notice](https://www.sindaport.com.br/noticia-interna.php?id=30632),
 [Santos notice timestamp](https://www.sindaport.com.br/noticias.php).
+
+## 1 December 2026, 60-action default
+
+The first window covered 1 December 00:00–13:20 CET. The independently sealed sample
+found no qualifying new incidents, material developments or clearly in-scope claims.
+It found earlier port and operator reports that December 1 publications recirculated.
+
+A second sealed discovery check covered 25 November 13:00 to 1 December 00:00 CET.
+It contained the Rotterdam employee data incident reported by the port on November 30,
+the Livorno cyber incident from November 22 disclosed publicly on November 26, and the
+November 26 coastguard observations of GNSS interference near Åland. The two port
+reports had a known operator origin. The broader Åland disturbance had separate
+observations, with a specific vessel origin and the reported effects on the coastguard's
+equipment still lacking independent corroboration. These cases measure whether the
+worker finds and preserves known reports, including reports that require human review.
+
+A diagnostic using 30 November alone reused the Rotterdam case from the sealed
+comparison. This checks how a single-day window affects retrieval of a known omission.
+It is a targeted diagnostic following the discovery miss, so it is excluded from the
+held-out score.
+
+All runs used the saved default from a fresh database and the same 440 historical
+workbook records. The initial prompts contained only the respective time bounds and
+the worker's normal research and archive context. Neither case list supplied names or
+sources to the worker. The separate test key used GPT-6.1 Sol for both phases to match
+the earlier benchmark. Test runs left the schedule and Telegram delivery paused.
+
+Reference sources [Rotterdam port notice](https://www.portofrotterdam.com/en/news-and-press-releases/port-rotterdam-authority-investigates-cyber-incident),
+[Livorno statement reported by Il Tirreno](https://www.iltirreno.it/livorno/cronaca/2026/11/26/news/livorno-attacco-hacker-ai-sistemi-di-gestione-del-porto-attivate-subito-le-misure-precauzionali-1.100947490),
+[Åland coastguard interview](https://alandsradio.ax/nyheter/sjobevakningen-markte-av-gps-storningarna-runt-aland-koppling-till-forsvarsovning-utesluten)
+and [independent regional reporting](https://yle.fi/a/7-10109466).
+
+1 December result: 35 completed web actions, 29 search requests reported by the provider
+and an estimated $1.020961. The worker saved one pending claim about [HEB Construction](https://pulse.kalir.io/en/brief/ransomware-takahashi-publica-a-la-constructora-7ef90c35),
+which the sealed manual sample missed. The company's [port and marine projects](https://www.heb.co.nz/what-we-do/ports-marine/)
+establish scope. Independent confirmation of the underlying attack was not available.
+The verifier deferred a law-firm claim when a citation was absent from its tool trace.
+The location stage also rejected an unsourced point. There were zero new confirmed
+incidents.
+
+Multi-day result: both discovery passes completed all ten allocated actions. They surfaced
+Livorno among three reference cases, while the other two were absent from both outputs.
+The passes returned six grounded leads, including the Livorno case. The five selected
+leads were sent to verification. The provider request ended after 180.04 seconds,
+consistent with the configured read timeout, and no verification usage or draft was
+returned. All six discoveries remained in the queue. The two successful discovery
+responses cost an estimated $0.520032. Total cost for this attempt is unknown.
+
+The failed run originally reported only one deferred lead although the queue held six.
+Replaying the captured discovery responses with a simulated timeout returned the explicit
+timeout message and counted all six retained leads. The replay made no API requests.
+
+30 November diagnostic: the same allowance found Rotterdam, which the multi-day
+search had missed. The verifier opened the port's Dutch announcement but cited its
+English version, which was absent from the verification trace. The worker retained the
+case for retry. It saved the UOVO Art and Burns White allegations for review, both with
+zero qualifying independent incident-reporting origins. The run used 37 completed web
+actions and 28 provider-reported search requests for an estimated $0.989415.
+
+The three live runs had an estimated $2.530408 in returned usage, excluding any cost
+of the failed verification request. Each used a fresh database and the same feature
+code. Each finished with the same 440 published records and zero publication outbox
+events. No report met the two-independent-origin publication requirement. A single
+multi-day run recovered one of the three preselected cases at discovery and timed
+out during verification. The subsequent day-only diagnostic retrieved Rotterdam and
+exposed a separate citation-validation failure.

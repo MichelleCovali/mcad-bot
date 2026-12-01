@@ -5,10 +5,11 @@ import json
 from unittest.mock import patch
 
 import pytest
+from requests import Timeout
 from sqlalchemy import func, select
 
 from mcad import migrations
-from mcad.ai_monitor import get_monitor_status, run_monitor_once, update_monitor_settings
+from mcad.ai_monitor import OpenAIResponsesClient, get_monitor_status, run_monitor_once, update_monitor_settings
 from mcad.config import Settings
 from mcad.db import get_session_factory, make_engine
 from mcad.models import AIConfig, AIRun, Candidate, CandidateNotification, DiscoveryCache, WorkerLease
@@ -246,6 +247,25 @@ def test_planning_failure_records_failed_attempt_and_releases_claimed_lease(moni
         assert session.scalar(select(func.count()).select_from(AIRun)) == 1
         assert session.get(AIRun, result["id"]).status == "failed"
         assert session.scalar(select(func.count()).select_from(WorkerLease)) == 0
+
+
+def test_verification_timeout_reports_all_retained_leads(monitor):
+    reported = NOW - timedelta(hours=1)
+    found = found_at(reported)
+    first = found["candidates"][0]
+    found["candidates"].append({**first, "title": "Another fictional port incident", "sourceUrls": [URL_B]})
+
+    def time_out_on_verification(call_count):
+        if call_count == 3:
+            OpenAIResponsesClient("fixture-only").create_response({})
+
+    client = FakeClient(search(found), search(gap=True), on_call=time_out_on_verification)
+    with patch("requests.post", side_effect=Timeout):
+        failed = run_at(monitor, NOW, client)
+    coverage = failed["coverage"]
+    assert failed["status"] == "failed" and failed["error"] == "The OpenAI request timed out."
+    assert coverage["verification"]["leadsSelected"] == 2
+    assert coverage["verification"]["leadsDeferred"] == len(coverage["deferredLeads"]) == 2
 
 
 def test_persistence_failure_keeps_selected_lead_for_retry_instead_of_consuming_queue(monitor):

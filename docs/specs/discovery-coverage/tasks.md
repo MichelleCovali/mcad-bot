@@ -3,13 +3,21 @@
 ## Current local accuracy validation
 
 - [x] Default new monitor configurations to 60 actions and verify saved budgets survive upgrades.
-- [ ] Run the default 60-action worker against a sealed reference for 1 December and audit its sources, drafts and usage.
+- [x] Run the default 60-action worker against a sealed reference for 1 December and audit its sources, drafts and usage.
+- [x] Verify explicit timeout reporting and an accurate retained-discovery count after a failed verification request.
 
 The initial 60-action setting sends 10, 10 and 40 actions to discovery, the gap pass
 and verification. The upgrade test retains an existing 15-action configuration.
 The isolated suite passed 407 backend tests with PostgreSQL 17 and the private workbook,
 23 subtests, 53 frontend tests, the production build and four hosting checks. The local
 Docker daemon was unavailable for the container smoke test.
+
+After the live long-window verification timeout, the captured discovery outputs were
+replayed offline with a simulated provider timeout. The completed audit counted all six
+queued leads. The backend suite with PostgreSQL and the private workbook passed 408 tests.
+The [December live comparison](local-benchmark.md#1-december-2026-60-action-default)
+records the 1 December run, the multi-day reference check, and the 30 November diagnostic.
+The remaining discovery and source-validation gaps are unresolved.
 
 - [x] Verify live enrichment of one seeded link without prefilled facts or location data.
 

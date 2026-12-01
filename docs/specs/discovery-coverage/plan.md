@@ -37,6 +37,9 @@ saved in an existing database survive upgrade. Lock an Amsterdam-day reporting w
 and an independently researched reference sample before the unseeded local run. Compare
 discovery, evidence checks, saved drafts, and cost against the sample. Leave the feature
 PR in draft and keep scheduled monitoring paused during evaluation.
+Report verification timeouts distinctly from malformed responses. On failure expose the
+count of retained discoveries so review can distinguish an exhausted search from a batch
+awaiting verification.
 
 Live analysis: run the normal verifier with a single seeded public URL and no supplied
 incident fields. Measure what enters the review queue and inspect the provider trace.

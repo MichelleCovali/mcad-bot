@@ -272,6 +272,8 @@ class OpenAIResponsesClient:
                         raise AIResponseError("The OpenAI response exceeded the size limit.")
                     chunks.append(chunk)
                 return json.loads(b"".join(chunks))
+        except requests.Timeout:
+            raise AIResponseError("The OpenAI request timed out.") from None
         except (requests.RequestException, UnicodeError, json.JSONDecodeError):
             raise AIResponseError("The OpenAI request failed or returned invalid JSON.") from None
 
@@ -1639,6 +1641,8 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
                 plan["status"] = "failed"
         if coverage["verification"]["status"] == "running":
             coverage["verification"]["status"] = "failed"
+        verification = coverage["verification"]
+        verification["leadsDeferred"] = max(verification["leadsDeferred"], len(coverage.get("deferredLeads", [])))
         coverage["limitations"].append(message[:255])
         _save_coverage(factory, run_id, coverage)
         with factory.begin() as session:
