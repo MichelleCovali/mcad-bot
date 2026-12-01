@@ -63,6 +63,10 @@ export function safeReferenceUrl(value) {
     return null;
   }
 }
+export const HEADQUARTERS_PRECISION = "victim_headquarters";
+export function isHeadquartersReference(record) {
+  return record.locationPrecision === HEADQUARTERS_PRECISION;
+}
 export function locationAccuracyLabel(value) {
   if (
     ["source_provided", "source_coordinate", "source_coordinates"].includes(
@@ -76,6 +80,7 @@ export function locationAccuracyLabel(value) {
       city: "City / port approximation",
       region: "Region approximation",
       country: "Country approximation",
+      [HEADQUARTERS_PRECISION]: "Headquarters reference point (incident site unconfirmed)",
       unknown: "Accuracy not recorded",
     }[value] || String(value ?? "").replaceAll("_", " ")
   );

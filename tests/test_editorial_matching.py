@@ -61,7 +61,7 @@ def development_run(incident_id, event_date, *, original_link_is_current=True, t
         item.update(snippet=text, supports=[text])
     if not original_link_is_current:
         row["sources"][0]["publishedAt"] = original_date
-    return FakeClient(response(found, urls=lead_urls), response(verified, urls=sources, opened=True))
+    return FakeClient(response(found, urls=lead_urls), response({"candidates": []}), response(verified, urls=sources, opened=True))
 
 
 def test_fresh_update_at_known_link_preserves_original_event_date(research):
@@ -71,8 +71,8 @@ def test_fresh_update_at_known_link_preserves_original_event_date(research):
     outcome = run_monitor_once(factory, settings, client=client)
     assert outcome["status"] == "completed"
     assert outcome["candidatesCreated"] == 1
-    assert len(client.requests) == 2
-    request = json.loads(client.requests[1]["input"][1]["content"])
+    assert len(client.requests) == 3
+    request = json.loads(client.requests[2]["input"][1]["content"])
     assert request["possibleExistingIncidents"][0]["id"] == incident_id
     with factory() as session:
         candidate = session.scalar(select(Candidate))
@@ -98,16 +98,20 @@ def test_old_coverage_cannot_act_as_second_source_for_new_facts(research):
         assert candidate.evidence["suggestedIncidentId"] == incident_id
 
 
-def test_reworded_republication_cannot_create_a_development(research):
+def test_known_facts_with_a_new_independent_source_create_only_a_source_proposal(research):
     factory, settings = research
     incident_id, event_date = archived_incident(factory, summary=DEVELOPMENT)
     client = development_run(incident_id, event_date, text=DEVELOPMENT.upper().rstrip("."))
-    assert run_monitor_once(factory, settings, client=client)["candidatesCreated"] == 0
+    assert run_monitor_once(factory, settings, client=client)["candidatesCreated"] == 1
     with factory() as session:
-        assert session.scalar(select(Candidate)) is None
+        candidate = session.scalar(select(Candidate))
+        assert candidate.evidence["sourceOnlyUpdate"] is True
+        assert candidate.evidence["materialUpdate"]["kind"] == "source_update"
+        assert candidate.related_incident_id == incident_id
+        assert session.get(Incident, incident_id).summary == DEVELOPMENT
 
 
-def test_previous_updates_are_available_to_verifier_and_not_requeued(research):
+def test_previous_updates_are_available_and_new_citations_are_kept_separate_from_facts(research):
     factory, settings = research
     incident_id, event_date = archived_incident(factory)
     with factory.begin() as session:
@@ -115,11 +119,28 @@ def test_previous_updates_are_available_to_verifier_and_not_requeued(research):
             "_incidentUpdates": [{"summary": DEVELOPMENT, "reportedAt": "2024-06-01"}]
         }
     client = development_run(incident_id, event_date)
-    assert run_monitor_once(factory, settings, client=client)["candidatesCreated"] == 0
-    request = json.loads(client.requests[1]["input"][1]["content"])
+    assert run_monitor_once(factory, settings, client=client)["candidatesCreated"] == 1
+    request = json.loads(client.requests[2]["input"][1]["content"])
     assert request["possibleExistingIncidents"][0]["knownDevelopments"] == [
         {"summary": DEVELOPMENT, "reportedAt": "2024-06-01"}
     ]
+    with factory() as session:
+        candidate = session.scalar(select(Candidate))
+        assert candidate.evidence["sourceOnlyUpdate"] is True
+        assert candidate.related_incident_id == incident_id
+
+
+def test_known_facts_and_already_recorded_sources_do_not_create_an_update(research):
+    from mcad.models import IncidentSource
+    factory, settings = research
+    incident_id, event_date = archived_incident(factory, summary=DEVELOPMENT)
+    with factory.begin() as session:
+        original = session.get(Incident, incident_id)
+        original.sources.append(IncidentSource(url=URL_B))
+    client = development_run(incident_id, event_date, text=DEVELOPMENT.upper().rstrip("."))
+    assert run_monitor_once(factory, settings, client=client)["candidatesCreated"] == 0
+    with factory() as session:
+        assert session.scalar(select(Candidate)) is None
 
 
 def test_model_suggestion_with_wrong_event_date_requires_manual_matching(research):

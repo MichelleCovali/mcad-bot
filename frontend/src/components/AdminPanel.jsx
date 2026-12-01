@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { safeReferenceUrl } from "../data/incidents.js";
+import { HEADQUARTERS_PRECISION, isHeadquartersReference, safeReferenceUrl } from "../data/incidents.js";
 import {
   candidateDraft,
   reviewedIncidentPayload,
@@ -20,6 +20,7 @@ const fields = [
   ["year", "Year", false, "number"],
   ["yearEnd", "Ending year (blank if same year)", false, "number"],
   ["dateText", "Date as reported"],
+  ["dateStart", "Exact event date (blank if unknown)", false, "date"],
   ["incidentCountry", "Incident country"],
   ["locationName", "Incident location"],
   ["latitude", "Latitude", false, "number"],
@@ -72,7 +73,12 @@ const catalogFields = {
   method: "methods",
 };
 
-function EvidenceDetails({ candidate }) {
+export function SourceUpdateNotice({ candidate }) {
+  if (!candidate.evidence?.sourceOnlyUpdate && candidate.evidence?.materialUpdate?.kind !== "source_update") return null;
+  return <p className="admin-help">Additional source for an existing incident. Review the new evidence; leave factual fields unselected to add sources only.</p>;
+}
+
+export function EvidenceDetails({ candidate }) {
   const evidence = candidate.evidence;
   if (
     !evidence ||
@@ -102,6 +108,7 @@ function EvidenceDetails({ candidate }) {
       <dl className="detail-fields">
         {[
           ["Checked", evidence.checkedAt],
+          ["Evidence added", evidence.lastEvidenceAddedAt],
           ["First reported", evidence.firstReportedAt],
           ["Event date", evidence.eventDate],
         ].map(
@@ -579,6 +586,7 @@ export function AdminPanel({ client, canCreate, onChanged }) {
                 <>
                   <h2 ref={reportHeading} tabIndex={-1}>{selected.title}</h2>
                   <p>{selected.status === "pending" ? "Awaiting review" : selected.status === "rejected" ? "Rejected" : selected.relationshipType === "update" ? "Applied as an update" : "Approved"}</p>
+                  <SourceUpdateNotice candidate={selected} />
                   <p>{selected.summary || "No summary provided."}</p>
                   {safeReferenceUrl(selected.sourceUrl) && (
                     <p><a href={safeReferenceUrl(selected.sourceUrl)} target="_blank" rel="noopener noreferrer">Read main source</a></p>
@@ -738,7 +746,12 @@ export function AdminPanel({ client, canCreate, onChanged }) {
                           key={key}
                           className={type === "textarea" ? "wide-field" : ""}
                         >
-                          {label}
+                          {isHeadquartersReference(values) ? ({
+                            locationName: "Victim headquarters",
+                            latitude: "Headquarters latitude",
+                            longitude: "Headquarters longitude",
+                            locationSource: "Headquarters coordinate source",
+                          }[key] || label) : label}
                           {required ? " *" : ""}
                           {type === "textarea" ? (
                             <textarea
@@ -760,6 +773,7 @@ export function AdminPanel({ client, canCreate, onChanged }) {
                               <option value="city">City / port approximation</option>
                               <option value="region">Region approximation</option>
                               <option value="country">Country approximation</option>
+                              <option value={HEADQUARTERS_PRECISION}>Victim headquarters reference</option>
                               <option value="source_coordinate">
                                 Source coordinates, precision unspecified
                               </option>
@@ -781,9 +795,13 @@ export function AdminPanel({ client, canCreate, onChanged }) {
                               }
                               value={values[key] ?? ""}
                               required={required}
-                              onChange={(event) =>
-                                setValues({ ...values, [key]: event.target.value })
-                              }
+                              onChange={(event) => {
+                                const value = event.target.value;
+                                const draft = { ...values, [key]: value };
+                                if (key === "dateStart" && values.dateStart && values.dateText === values.dateStart)
+                                  draft.dateText = value;
+                                setValues(draft);
+                              }}
                             />
                           )}
                         </label>

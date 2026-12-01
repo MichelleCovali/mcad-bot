@@ -13,6 +13,109 @@ function readableDate(value) {
   return Number.isNaN(date.valueOf()) ? "Unknown date" : date.toLocaleString();
 }
 
+function readableUTCDate(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? "Unknown date" : `${date.toLocaleString(undefined, { timeZone: "UTC" })} UTC`;
+}
+
+function recordedCount(value) {
+  return Number.isInteger(value) && value >= 0 ? value : "—";
+}
+
+function recordedText(values) {
+  return Array.isArray(values) ? values.filter((value) => typeof value === "string" && value.trim()) : [];
+}
+
+const passNames = { primary: "Primary search", gap_check: "Follow-up search for omissions" };
+const passStatuses = {
+  pending: "Not started", running: "In progress", completed: "Completed",
+  failed: "Failed", skipped_budget: "Not performed: tool budget",
+  reused: "Reused saved search; no new web discovery",
+};
+const verificationStatuses = {
+  pending: "Not started", running: "In progress", completed: "Completed",
+  not_needed: "No candidates required verification", failed: "Failed",
+};
+
+function SearchQueries({ queries }) {
+  const recorded = recordedText(queries);
+  return recorded.length ? <ul>{recorded.map((query, index) => <li key={`${index}-${query}`}>{query}</li>)}</ul>
+    : <p className="workspace-muted">No individual search queries were recorded.</p>;
+}
+
+export function monitorSettingsDraft(result) {
+  return { enabled: Boolean(result.enabled), runsPerDay: result.runsPerDay,
+    maxCandidates: result.maxCandidates, maxToolCalls: result.maxToolCalls,
+    scopeFocus: result.scopeFocus || "", dailyWarningUsd: result.dailyWarningUsd ?? 0,
+    costRates: result.costRates || {} };
+}
+
+export function AutomaticReportingWindow({ window }) {
+  const modeLabels = { bootstrap: "Initial collection", incremental: "Collecting new reports", catchup: "Catching up after a gap" };
+  return <section aria-label="Automatic reporting window">
+    <h3>Automatic reporting window</h3>
+    <p className="admin-help">Each run continues from the last completed discovery window. A short overlap catches late-indexed reports; failed or incomplete searches do not move the checkpoint forward.</p>
+    {window ? <>
+      <p>{modeLabels[window.mode] || "Saved collection schedule"} · {readableUTCDate(window.windowStart)} – {readableUTCDate(window.windowEnd)}.</p>
+      <p className="workspace-muted">Saved schedule: every {window.intervalHours ?? "—"} hours · {window.overlapHours ?? "—"} hours of overlap. Last discovery checkpoint: {readableUTCDate(window.checkpointAt)}.</p>
+    </> : <p className="workspace-muted">The next reporting window will be calculated automatically when monitoring status is available.</p>}
+    <p className="admin-help">Previously checked pages and queries guide the next search towards new evidence. New articles and material updates remain eligible, including from publishers already checked.</p>
+  </section>;
+}
+
+export function DailySearchCoverage({ coverage }) {
+  if (!coverage) return <section aria-label="Daily search checks">
+    <h3>Daily search checks (UTC)</h3>
+    <p className="workspace-muted">Search-check records are unavailable for earlier runs.</p>
+  </section>;
+  const queries = recordedText(coverage.queries);
+  return <section aria-label="Daily search checks">
+    <h3>Daily search checks (UTC){coverage.dateUTC ? ` · ${coverage.dateUTC}` : ""}</h3>
+    <div className="workspace-stats">
+      {[["Two-pass sweeps completed", coverage.sweepRunsCompleted],
+        ["Incomplete attempts", coverage.runsIncomplete],
+        ["Drafts awaiting source checks", coverage.pendingVerification],
+        ["Source-supported drafts", coverage.confirmedReports]].map(([label, value]) =>
+        <div className="workspace-card workspace-stat" key={label}><p>{label}</p><strong>{recordedCount(value)}</strong></div>)}
+    </div>
+    <p className="admin-help">Search checks show the work performed; they cannot guarantee that every maritime cyber incident has been found. Confirmation requires at least two independent sources. Copied reports count as one.</p>
+    <p className="workspace-muted">Latest recorded check: {readableUTCDate(coverage.latestCheckedAt)}.</p>
+    {coverage.runsWithoutAudit > 0 && <p className="workspace-muted">{coverage.runsWithoutAudit} attempts have no search-check record and are excluded from completed sweeps.</p>}
+    <details className="workspace-card workspace-disclosure">
+      <summary>Recorded searches today ({queries.length})</summary>
+      <SearchQueries queries={queries} />
+    </details>
+  </section>;
+}
+
+export function RunSearchCoverage({ coverage }) {
+  if (!coverage || !Array.isArray(coverage.passes)) return <p className="workspace-muted">This run has no search-check record.</p>;
+  const passes = Array.isArray(coverage.passes) ? coverage.passes : [];
+  const completed = new Set(passes.filter((pass) => pass?.status === "completed").map((pass) => pass.name));
+  const completedCount = ["primary", "gap_check"].filter((name) => completed.has(name)).length;
+  const verification = coverage.verification || {};
+  const reuse = coverage.resourceReuse;
+  const limitations = recordedText(coverage.limitations);
+  return <details className="workspace-card workspace-disclosure">
+    <summary>{completedCount} of 2 discovery passes completed · source verification: {verificationStatuses[verification.status] || "Not recorded"}</summary>
+    <p className="workspace-muted">Reporting window: {readableUTCDate(coverage.windowStart)} – {readableUTCDate(coverage.windowEnd)}.</p>
+    {passes.filter((pass) => pass && typeof pass === "object").map((pass, index) => <section key={`${pass.name}-${index}`}>
+      <h4>{passNames[pass.name] || "Discovery pass"}: {passStatuses[pass.status] || "Not recorded"}</h4>
+      <p>{recordedCount(pass.leadsFound)} leads returned · {recordedCount(pass.sourceCount)} source URLs recorded</p>
+      <SearchQueries queries={pass.queries} />
+    </section>)}
+    <p>Verification: {recordedCount(verification.leadsSelected)} leads selected · {recordedCount(verification.leadsDeferred)} deferred · {recordedCount(verification.recheckedReports)} existing drafts rechecked · {recordedCount(verification.updatedReports)} drafts updated.</p>
+    {reuse && <section aria-label="Research reuse">
+      <h4>Research reuse</h4>
+      <p>{recordedCount(reuse.skippedLeads)} repeated leads skipped before verification · {recordedCount(reuse.knownResources)} previously checked pages and {recordedCount(reuse.knownQueries)} earlier queries available to this run.</p>
+      <p className="workspace-muted">{recordedCount(reuse.openedResources)} page opens recorded · {recordedCount(reuse.repeatedResourceOpens)} repeat page opens observed. Search tools may revisit a page; the journal records these repeats.</p>
+    </section>}
+    {limitations.length > 0 && <><h4>Remaining gaps and limits</h4><ul>{limitations.map((note, index) => <li key={`${index}-${note}`}>{note}</li>)}</ul></>}
+    <p className="admin-help">Both discovery passes and source verification share the run’s tool allowance. Completed searches do not establish complete coverage of the open web.</p>
+  </details>;
+}
+
 export function AIMonitorSettings({ client, onRunComplete }) {
   const [status, setStatus] = useState(null);
   const [draft, setDraft] = useState(null);
@@ -22,10 +125,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
 
   function accept(result) {
     setStatus(result);
-    setDraft({ enabled: Boolean(result.enabled), runsPerDay: result.runsPerDay,
-      lookbackHours: result.lookbackHours, maxCandidates: result.maxCandidates,
-      maxToolCalls: result.maxToolCalls, scopeFocus: result.scopeFocus || "",
-      dailyWarningUsd: result.dailyWarningUsd ?? 0, costRates: result.costRates || {} });
+    setDraft(monitorSettingsDraft(result));
   }
 
   useEffect(() => {
@@ -54,7 +154,10 @@ export function AIMonitorSettings({ client, onRunComplete }) {
     try {
       const entries = Object.keys(rateLabels).filter((key) => draft.costRates[key] !== undefined && draft.costRates[key] !== "");
       if (entries.length > 0 && entries.length !== Object.keys(rateLabels).length) throw new Error("Enter every rate or leave them all blank.");
-      const costRates = Object.fromEntries(entries.map((key) => [key, Number(draft.costRates[key])]));
+      const costRates = entries.length ? {
+        ...draft.costRates,
+        ...Object.fromEntries(entries.map((key) => [key, Number(draft.costRates[key])])),
+      } : {};
       const result = await client.saveAISettings({ ...draft, costRates, dailyWarningUsd: Number(draft.dailyWarningUsd), enabled: status.serverEnabled && draft.enabled });
       accept(result);
       setMessage(result.effectiveEnabled ? "Monitor settings saved. Scheduled AI searches are enabled." : "Monitor settings saved. AI search remains paused.");
@@ -71,7 +174,9 @@ export function AIMonitorSettings({ client, onRunComplete }) {
       const result = await client.runAI();
       const failed = ["failed", "interrupted"].includes(result.status);
       if (failed) setError(result.error || `The search run ${result.status}. Review the run history below.`);
-      else setMessage(`Search run finished. ${result.candidatesCreated ?? 0} reports added for human review.`);
+      else setMessage(result.candidatesCreated > 0
+        ? `Search run finished. ${result.candidatesCreated} drafts added for human review.`
+        : "Search run finished. No new drafts were added in this run. Check the recorded searches and remaining gaps below.");
       try {
         accept(await client.aiStatus());
         await onRunComplete?.();
@@ -107,6 +212,8 @@ export function AIMonitorSettings({ client, onRunComplete }) {
           </div>
           {status.usageToday?.warning && <p className="inline-error" role="alert">Estimated discovery spend reached the daily warning threshold of {usd(status.dailyWarningUsd)}.</p>}
           {status.usageToday?.unpricedRuns > 0 && <p className="workspace-muted">{status.usageToday.unpricedRuns} runs without an estimate are excluded from totals.</p>}
+          <DailySearchCoverage coverage={status.coverageToday} />
+          <AutomaticReportingWindow window={status.automaticWindow} />
           <form onSubmit={save}>
             <label className="monitor-toggle">
               <input type="checkbox" checked={draft.enabled} disabled={busy || !status.serverEnabled || (!status.keyConfigured && !draft.enabled)}
@@ -119,16 +226,12 @@ export function AIMonitorSettings({ client, onRunComplete }) {
                   {[3, 4, 6].map((count) => <option key={count} value={count}>{count} runs per day</option>)}
                 </select>
               </label>
-              <label>Look back (hours)
-                <input type="number" min="1" max="168" step="1" required value={draft.lookbackHours} disabled={busy}
-                  onChange={(event) => setDraft({ ...draft, lookbackHours: Number(event.target.value) })} />
-              </label>
               <label>Maximum candidates per run
                 <input type="number" min="1" max="10" step="1" required value={draft.maxCandidates} disabled={busy}
                   onChange={(event) => setDraft({ ...draft, maxCandidates: Number(event.target.value) })} />
               </label>
               <label>Web tool calls per run
-                <input type="number" min="2" max="30" step="1" required value={draft.maxToolCalls} disabled={busy}
+                <input type="number" min="2" max="60" step="1" required value={draft.maxToolCalls} disabled={busy}
                   onChange={(event) => setDraft({ ...draft, maxToolCalls: Number(event.target.value) })} />
               </label>
               <label className="wide-field">Search priorities (optional)
@@ -159,8 +262,9 @@ export function AIMonitorSettings({ client, onRunComplete }) {
           {!status.runs?.length ? <p>No AI searches have been run.</p> : <ul className="monitor-runs">
             {status.runs.map((entry) => <li key={entry.id}>
               <strong>{entry.status}</strong> · {readableDate(entry.startedAt)}
-              <p>{entry.candidatesCreated ?? 0} added · {entry.skippedLeads ?? 0} screened out before verification · {entry.webSearchCalls ?? 0} web calls · {entry.inputTokens ?? 0} input / {entry.outputTokens ?? 0} output tokens · {usd(entry.estimatedUsd)}</p>
+              <p>{entry.candidatesCreated ?? 0} drafts added · {entry.skippedLeads ?? 0} screened out before verification · {entry.webSearchCalls ?? 0} web tool items · {entry.billableSearchCalls == null ? "billable searches unavailable" : `${entry.billableSearchCalls} billable searches`} · {entry.inputTokens ?? 0} input / {entry.outputTokens ?? 0} output tokens · {usd(entry.estimatedUsd)}</p>
               {entry.error && <p className="inline-error">{entry.error}</p>}
+              <RunSearchCoverage coverage={entry.coverage} />
             </li>)}
           </ul>}
         </>

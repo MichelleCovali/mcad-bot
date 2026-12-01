@@ -1,0 +1,54 @@
+# Discovery coverage implementation
+
+1. Add an additive run coverage JSON column with repeatable migration and legacy defaults.
+2. Allocate a primary and gap discovery within the current tool allowance; merge grounded
+   leads and expose limits before verification. Record provider queries and failures.
+3. Revisit unresolved recent drafts with a cooldown and transactional human-review guard.
+4. Audit new-incident and published-fact source checks; retain evidence-only update semantics.
+5. Show daily search checks and per-pass detail in the existing MCAD administration style.
+6. Run isolated regression checks, inspect the local view, update the feature PR and CI.
+
+The backend retains publication authority. Search pass counts and the requested search
+scope are operational evidence, not measured recall or proof of exhaustive coverage.
+
+Incremental extension: derive a safe discovery checkpoint from persisted run audits,
+add a versioned URL/query journal and stable lead cache, integrate bounded journal
+context and reuse metrics, raise the budget range, replace the lookback form field,
+then verify checkpoint failures, downtime, update bypasses, migration repeatability
+and local two-run reuse before enabling the changes in the finite local pilot.
+
+Update reliability extension: reproduce missed matches and lost new citations, repair
+conservative event matching and guarded pending-evidence refresh, retain reviewed
+developments in search history, unify source alias comparison, and verify realistic
+recorded-response linkage plus the existing authenticated update transaction.
+
+Incident details: inspect the saved preview and captured reports, expand the existing
+verification instructions to cover core workbook fields, validate a summary and event
+date precision, and check the card and review flow with local data. Use public primary
+sources to prepare one populated incident example with attributed claims and known gaps.
+
+Location context: retain the existing coordinate fields and distinguish headquarters by
+the recorded precision. Require a reviewed, attributed address point. Label the marker
+and the incident view accordingly, and verify one public address against its official
+register before inspecting the local map.
+
+60-action default: update the initial monitor setting and verify that settings already
+saved in an existing database survive upgrade. Lock an Amsterdam-day reporting window
+and an independently researched reference sample before the unseeded local run. Compare
+discovery, evidence checks, saved drafts, and cost against the sample. Leave the feature
+PR in draft and keep scheduled monitoring paused during evaluation.
+Report verification timeouts distinctly from malformed responses. On failure expose the
+count of retained discoveries so review can distinguish an exhausted search from a batch
+awaiting verification.
+
+Live analysis: run the normal verifier with a single seeded public URL and no supplied
+incident fields. Measure what enters the review queue and inspect the provider trace.
+If a returned citation is absent from the trace, require the verifier to open its exact
+references and replace unavailable claims before returning a draft. Match equivalent
+path encodings without losing the tool's original URL. Spend the unused verification
+tool allowance on a single focused location check when normal verification has no
+point. If browser research finds an exact public headquarters address but cannot
+verify coordinates, resolve Norwegian addresses through Kartverket using only the
+public street address, postcode and municipality returned by the verifier. Reject
+ambiguous and mismatched records. Keep publication and scheduled monitoring separate
+from the isolated probe.

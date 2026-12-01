@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import MaritimeMap from "./components/MaritimeMap.jsx";
 import { IncidentDetails } from "./components/IncidentDetails.jsx";
 import { MCADHeader } from "./components/MCADHeader.jsx";
-import { fetchIncident, hasCoordinates } from "./data/incidents.js";
+import { fetchIncident, hasCoordinates, isHeadquartersReference } from "./data/incidents.js";
 import {
   countryRoles,
   createIncidentSearchIndex,
@@ -119,7 +119,10 @@ export function App() {
   const results = useMemo(() => searchIncidentIndex(searchIndex, deferredQuery, filters, countryRole),
     [searchIndex, deferredQuery, filters, countryRole]);
   const sorted = useMemo(() => sortIncidentResults(results, sort), [results, sort]);
-  const mapped = useMemo(() => results.filter(hasCoordinates).length, [results]);
+  const { mapped, headquartersCount } = useMemo(() => {
+    const onMap = results.filter(hasCoordinates);
+    return { mapped: onMap.length, headquartersCount: onMap.filter(isHeadquartersReference).length };
+  }, [results]);
 
   const suggestions = useMemo(() => {
     if (query.trim().length < 2) return [];
@@ -405,6 +408,12 @@ export function App() {
                   <strong>{formatCount.format(results.length)}</strong> incident{results.length === 1 ? "" : "s"}
                   <span aria-hidden="true" className="explorer-result-divider">·</span>
                   <span>{formatCount.format(mapped)} mapped</span>
+                  {headquartersCount > 0 && (
+                    <span className="explorer-headquarters-key">
+                      <span className="headquarters-marker-icon" aria-hidden="true">HQ</span>
+                      {formatCount.format(headquartersCount)} headquarters reference{headquartersCount === 1 ? "" : "s"}
+                    </span>
+                  )}
                   {results.length > mapped && (
                     <button type="button" onClick={() => setMode("list")} title="View all results, including unmapped records">
                       {formatCount.format(results.length - mapped)} unmapped
@@ -513,7 +522,9 @@ export function App() {
                         <span className="explorer-record-year">{incident.year || "—"}</span>
                         <span className="explorer-record-identity">
                           <strong>{incident.title}</strong>
-                          <span>{[incident.incidentCountry || incident.victimCountry, incident.locationName].filter(Boolean).join(" · ") || "Location not recorded"}</span>
+                          <span>{isHeadquartersReference(incident)
+                            ? ["Victim headquarters", incident.locationName || incident.victimCountry].filter(Boolean).join(" · ")
+                            : [incident.incidentCountry || incident.victimCountry, incident.locationName].filter(Boolean).join(" · ") || "Location not recorded"}</span>
                         </span>
                         <span className="explorer-record-type">{incident.method || "Type not recorded"}</span>
                         {!hasCoordinates(incident) && <span className="explorer-unmapped">Unmapped</span>}
@@ -540,7 +551,7 @@ export function App() {
             <div>
               <h3>Maritime Cyber Attack Database</h3>
               <p>Explore published incidents using the map or list. Country filters can match the incident location, victim country or threat actor country.</p>
-              <p>Incidents with missing coordinates appear in the list. Recorded location accuracy and original references are available in each incident.</p>
+              <p>Incidents with missing coordinates appear in the list. An HQ marker identifies the victim’s headquarters when the incident site is unconfirmed. Location accuracy and original references are available in each incident.</p>
             </div>
           </div>
         </ExplorerDialog>

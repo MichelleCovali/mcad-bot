@@ -50,6 +50,7 @@ def prepare(factory, *, references=(FIRST, SECOND), suggested_id=None, review_ch
     title = "Fictional incident at the test port"
     summary = "A disruption affected the test port's cargo booking system."
     evidence = {"sources": [{"url": url, "independenceGroup": f"origin-{index}", "openedByVerifier": True,
+                              "evidenceRole": "incident_evidence",
                               "supports": ["Temporary outage"], "contradicts": []}
                              for index, url in enumerate(references)]}
     if suggested_id:
@@ -84,6 +85,19 @@ def send_review(factory):
 def buttons(bot):
     return {button["text"]: button["callback_data"] for row in bot.reviews[0][2]["inline_keyboard"]
             for button in row if "callback_data" in button}
+
+
+@pytest.mark.parametrize("verification_status", ["needs_review", "contradicted"])
+def test_unverified_lead_reaches_only_editors_and_has_no_accept_action(factory, verification_status):
+    with factory.begin() as session:
+        draft = Candidate(title="Unconfirmed lead", summary="Only one source currently supports this lead.",
+            source_url=FIRST, origin="ai", verification_status=verification_status)
+        session.add(draft)
+        assert create_candidate_notification(session, draft) is None
+        create_candidate_notification(session, draft, review_chat_id=str(CHAT))
+    bot = send_review(factory)
+    assert set(buttons(bot)) == {"Reject"}
+    assert "Further verification required" in bot.reviews[0][1]
 
 
 def test_approval_is_bound_to_the_exact_review_chat_delivery_and_reviewer(factory):

@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   safeReferenceUrl,
   hasCoordinates,
+  isHeadquartersReference,
   locationAccuracyLabel,
 } from "../data/incidents.js";
 
@@ -26,6 +27,12 @@ function FieldValue({ value }) {
     <span>{text}</span>
   );
 }
+
+function hasRecordedFact(value) {
+  return typeof value === "string" && value.trim() !== "" &&
+    !/^(?:unknown|not known|not recorded|n\/?a|[-?])$/i.test(value.trim());
+}
+
 export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLink }) {
   const [copyState, setCopyState] = useState("");
   if (loading && !incident) return <p role="status">Loading incident…</p>;
@@ -34,7 +41,23 @@ export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLin
   const references =
     incident.sources?.filter((source) => safeReferenceUrl(source.url)) ?? [];
   const sourceUrl = safeReferenceUrl(incident.sourceUrl);
-  const originalFields = Object.entries(incident.rawFields ?? {}).filter(([label]) => !label.startsWith("_"));
+  const headquartersReference = isHeadquartersReference(incident);
+  const exactDate = incident.datePrecision === "day" ? incident.dateStart : "";
+  const dateLabel = exactDate || incident.dateText;
+  const keyFacts = [
+    ["Victim identity", "victimIdentity"],
+    ["Affected system", "affectedSystem"],
+    ["Method", "method"],
+    ["Impact", hasRecordedFact(incident.impact) ? "impact" : "impactShort"],
+    ["Countermeasures", "countermeasures"],
+  ].filter(([, key]) => hasRecordedFact(incident[key]));
+  const displayedImpact = hasRecordedFact(incident.impact) ? incident.impact : incident.impactShort;
+  const originalFields = Object.entries(incident.rawFields ?? {}).filter(([label, value]) =>
+    !label.startsWith("_") && !keyFacts.some(([factLabel, key]) => {
+      const normalized = label.trim().toLowerCase();
+      return (normalized === factLabel.toLowerCase() || (factLabel === "Impact" && normalized === "impact short")) &&
+        valueText(value) === valueText(incident[key]);
+    }));
   const classification = [
     ["QA", "qa"],
     ["Reference number", "referenceNumber"],
@@ -42,10 +65,7 @@ export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLin
     ["Year", "year"],
     ["Year End (blank if same year)", "yearEnd"],
     ["Google Map Location", "googleMapLocation"],
-    ["Victim identity", "victimIdentity"],
     ["Victim type short", "victimTypeShort"],
-    ["Affected system", "affectedSystem"],
-    ["Method", "method"],
     ["Social engineering technique", "socialEngineeringTechnique"],
     ["Malware type", "malwareType"],
     ["Ransomware type", "ransomwareType"],
@@ -53,13 +73,12 @@ export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLin
     ["Motive", "motive"],
     ["Motive short", "motiveShort"],
     ["Campaign", "campaign"],
-    ["Impact", "impact"],
     ["Impact short", "impactShort"],
-    ["Countermeasures", "countermeasures"],
     ["Threat Actor", "threatActor"],
     ["Additional info", "additionalInfo"],
     ["Reference short", "referenceShort"],
   ].filter(([label, key]) => incident[key] !== null && incident[key] !== undefined && incident[key] !== "" &&
+    !(key === "impactShort" && hasRecordedFact(displayedImpact) && displayedImpact === incident[key]) &&
     !originalFields.some(([originalLabel, value]) => originalLabel.trim().toLowerCase() === label.toLowerCase() && valueText(value) === valueText(incident[key])));
   return (
     <div className="incident-details">
@@ -70,24 +89,36 @@ export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLin
       )}
       <h2>{incident.title}</h2>
       <p className="incident-summary">
-        {incident.description || "No summary recorded."}
+        {incident.summary || incident.description || "No summary recorded."}
       </p>
       <dl className="detail-fields">
         <dt>Incident date</dt>
         <dd>
-          {incident.dateText || incident.year || "Not recorded"}
-          {!incident.dateText &&
+          {dateLabel || incident.year || "Not recorded"}
+          {!dateLabel &&
           incident.yearEnd &&
           incident.yearEnd !== incident.year
             ? ` – ${incident.yearEnd}`
             : ""}
         </dd>
+        {exactDate && incident.dateText && incident.dateText !== exactDate && (
+          <>
+            <dt>Date as reported</dt>
+            <dd>{incident.dateText}</dd>
+          </>
+        )}
         <dt>Incident location</dt>
         <dd>
-          {[incident.locationName, incident.incidentCountry]
+          {[headquartersReference ? "" : incident.locationName, incident.incidentCountry]
             .filter(Boolean)
-            .join(" · ") || "Not recorded"}
+            .join(" · ") || (headquartersReference ? "Site unconfirmed" : "Not recorded")}
         </dd>
+        {headquartersReference && incident.locationName && (
+          <>
+            <dt>Victim headquarters</dt>
+            <dd>{incident.locationName}</dd>
+          </>
+        )}
         <dt>Location accuracy</dt>
         <dd>
           {hasCoordinates(incident)
@@ -95,7 +126,7 @@ export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLin
               "Source coordinate; precision not specified"
             : "Unmapped — no reliable coordinates recorded"}
         </dd>
-        <dt>Coordinates</dt>
+        <dt>{headquartersReference ? "Headquarters coordinates" : "Coordinates"}</dt>
         <dd>
           {hasCoordinates(incident)
             ? `${incident.latitude}, ${incident.longitude}`
@@ -103,8 +134,8 @@ export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLin
         </dd>
         {incident.locationSource && (
           <>
-            <dt>Location source</dt>
-            <dd>{incident.locationSource}</dd>
+            <dt>{headquartersReference ? "Headquarters source" : "Location source"}</dt>
+            <dd>{headquartersReference ? <FieldValue value={incident.locationSource} /> : incident.locationSource}</dd>
           </>
         )}
         <dt>Victim country</dt>
@@ -115,10 +146,18 @@ export function IncidentDetails({ incident, loading, error, onShowMap, onCopyLin
         <dd>{incident.impactArea || "Not recorded"}</dd>
         <dt>Threat actor country</dt>
         <dd>{incident.attackerCountry || "Not recorded"}</dd>
+        {keyFacts.map(([label, key]) => (
+          <div className="detail-field" key={key}>
+            <dt>{label}</dt>
+            <dd><FieldValue value={incident[key]} /></dd>
+          </div>
+        ))}
       </dl>
       <div className="explorer-detail-actions">
         {hasCoordinates(incident) && (
-          <button type="button" onClick={onShowMap}>Show on map</button>
+          <button type="button" onClick={onShowMap}>
+            {headquartersReference ? "Show headquarters on map" : "Show on map"}
+          </button>
         )}
         {onCopyLink && (
           <button type="button" onClick={async () => {

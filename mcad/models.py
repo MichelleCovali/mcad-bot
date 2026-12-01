@@ -5,6 +5,9 @@ from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignK
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
+DEFAULT_MAX_TOOL_CALLS = 60
+
+
 def utcnow():
     """Naive UTC timestamps are portable between PostgreSQL and SQLite."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -281,7 +284,7 @@ class AIConfig(Base):
     runs_per_day: Mapped[int] = mapped_column(Integer, default=3)
     lookback_hours: Mapped[int] = mapped_column(Integer, default=48)
     max_candidates: Mapped[int] = mapped_column(Integer, default=5)
-    max_tool_calls: Mapped[int] = mapped_column(Integer, default=15)
+    max_tool_calls: Mapped[int] = mapped_column(Integer, default=DEFAULT_MAX_TOOL_CALLS)
     cost_rates: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     daily_warning_micros: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     scope_focus: Mapped[str] = mapped_column(String(350), default="", server_default="")
@@ -302,6 +305,7 @@ class AIRun(Base):
     response_ids: Mapped[list] = mapped_column(JSON, default=list)
     error: Mapped[str | None] = mapped_column(String(255), nullable=True)
     stages: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    coverage: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     skipped_leads: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     prompt_version_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
@@ -310,6 +314,17 @@ class DiscoveryCache(Base):
     __tablename__ = "ai_discovery_cache"
     fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class ResearchResource(Base):
+    __tablename__ = "ai_research_resources"
+    url_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    url: Mapped[str] = mapped_column(Text)
+    first_checked_at: Mapped[datetime] = mapped_column(DateTime)
+    last_checked_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    last_run_id: Mapped[str] = mapped_column(String(36))
+    open_count: Mapped[int] = mapped_column(Integer, default=1)
 
 
 class ProcessedUpdate(Base):

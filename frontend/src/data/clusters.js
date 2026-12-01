@@ -1,5 +1,5 @@
 import Supercluster from "supercluster";
-import { hasCoordinates } from "./incidents.js";
+import { hasCoordinates, isHeadquartersReference } from "./incidents.js";
 
 /** Each incident stays a distinct point, even when several source rows share coordinates. */
 export function createIncidentIndex(incidents) {
@@ -11,5 +11,10 @@ export function createIncidentIndex(incidents) {
     },
     properties: { incident },
   }));
-  return new Supercluster({ radius: 48, maxZoom: 20 }).load(points);
+  return new Supercluster({
+    radius: 48,
+    maxZoom: 20,
+    map: ({ incident }) => ({ headquartersCount: isHeadquartersReference(incident) ? 1 : 0 }),
+    reduce: (counts, next) => { counts.headquartersCount += next.headquartersCount; },
+  }).load(points);
 }

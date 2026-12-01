@@ -46,6 +46,7 @@ def factory(tmp_path):
 def prepare(factory, *, linked=False, fields=None):
     evidence = {"sources": [
         {"url": url, "independenceGroup": f"origin-{index}", "openedByVerifier": True,
+         "evidenceRole": "incident_evidence",
          "supports": ["Fictional outage"], "contradicts": []}
         for index, url in enumerate((FIRST, SECOND))]}
     with factory.begin() as session:

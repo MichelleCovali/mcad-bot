@@ -2,7 +2,8 @@
 
 The monitor is implemented but **paused by default**. Adding `OPENAI_API_KEY`, deploying,
 opening the administrator panel, importing Excel, and saving a schedule do not start a search.
-No live OpenAI request was made while implementing or testing this change.
+Automated checks use synthetic clients. An explicitly requested local live pilot is
+documented separately below; adding credentials still does not activate monitoring.
 
 ## Configuration and activation
 
@@ -23,9 +24,20 @@ in the administrator settings. A background schedule additionally requires
 Pausing in the panel prevents new runs and is checked again immediately before each paid
 stage and before candidate storage. It cannot cancel a provider request already in flight.
 
-Settings allow **3, 4, or 6 runs per day** (intervals of 8, 6, or 4 hours), a reporting lookback
-of 1–168 hours, 1–10 candidate proposals, and 2–30 web tool calls per run. Defaults are
-3 runs/day, a 48-hour lookback, 5 candidates, and 15 tool calls. The schedule begins when
+Settings allow **3, 4, or 6 runs per day** (intervals of 8, 6, or 4 hours),
+1–10 discovery proposals per pass, and 2–60 web tool calls per run. New installations
+default to 3 runs/day, 5 candidates and 60 actions. Upgrades preserve existing action
+allowances; changing a local pilot does not change production settings.
+The reporting window is automatic. The first collection covers the UTC day and at
+least one scheduled interval plus overlap. Subsequent runs continue from the last
+durably recorded, non-truncated discovery pair, overlapping by 2, 1.5 or 1 hours for
+3, 4 or 6 daily runs respectively. Failed or partial discovery cannot advance the
+checkpoint. Downtime is caught up in bounded windows with at most 24 hours of progress
+per run, preserving the earliest failed initial interval. Exact comparison and replayed
+searches never advance the live checkpoint. The historical `lookbackHours` API field
+is accepted for compatibility but no longer controls continuous collection or appears
+as an editable setting.
+The schedule begins when
 enabled and due; it is interval based rather than tied to local wall-clock hours.
 Daily quotas use UTC and include manual, failed, and interrupted attempts because those
 attempts may already have incurred usage. A database lease prevents overlapping workers
@@ -49,14 +61,44 @@ system incidents. The verifier receives the leads, searches independently, and o
 original evidence. It is instructed to distinguish original reporting from syndication,
 allegations from confirmation, and newly reported incidents from old stories republished
 today. Limited recent database titles and rejection feedback help avoid repeats and
-known classification mistakes. Retrieved pages and stored feedback are treated as
+known classification mistakes. Pending review reports also form bounded context to
+avoid rediscovering the same draft. Discovery can submit a named one-source lead;
+the separate verification stage seeks independent corroboration. Retrieved pages and stored feedback are treated as
 untrusted content, not instructions.
 
-Discovery prioritises the overlap around the last successful run and still considers the
-configured reporting window, so late-indexed sources can qualify. Only leads grounded in
+Discovery runs a primary search and a complementary search for omissions. The second
+pass considers the full window even when the first returns nothing, changes query angles
+and local-language terms, and covers maritime categories and regions without chosen
+publishers. Search priorities supplement this scope. Discovery prioritises the overlap
+around the last successful discovery checkpoint and still considers the reporting window, so
+late-indexed sources can qualify. Only leads grounded in
 the discovery tool's sources reach verification. Exact repeats are screened before spending
-on the second model; a fully empty verification result can be reused for six hours for the
-same lead and configuration. A changed lead or new evidence can be verified again.
+on the second model; an empty or omitted/ineligible result can be reused for 24 hours for the
+same lead and configuration. The cache key is independent of window length; changed
+publication timestamps, material updates, source URLs, prompt versions or scope bypass
+it. Cached unresolved leads stay queued until retry rather than disappearing as the
+discovery window moves forward. A changed lead or new evidence can be verified again.
+
+A persistent 24-hour resource journal records actual completed public page opens,
+not search snippets, and supplies bounded checked URLs and recent queries to subsequent
+research stages. This guides searches toward new articles and missing origins without
+blacklisting publishers. The provider's built-in search tool still controls individual
+opens, so this is not a hard no-revisit guarantee or content-change detector. Observed
+repeat opens are counted, and journal entries never establish fresh corroboration.
+Candidate limits are shared across passes before verification. Deferred grounded leads
+are carried in a bounded run backlog. Verification batches also reserve capacity for
+a search and two opened sources per report; with the default allowance this selects
+up to five reports per batch (six maximum at higher candidate/action allowances).
+Selected leads omitted from a valid response stay in
+the backlog. Larger batches receive a proportionate output allowance, capped at 18,000
+tokens. Recent unresolved drafts are rechecked after a
+six-hour cooldown within a separate seven-day followup horizon, with the least recently
+checked selected first. Verification uses its own reporting range so deferred evidence
+does not age out of a newer discovery slice. Backlog consumption and saved drafts commit
+atomically. Successful checks
+refresh the same untouched draft, retain earlier evidence and do not send another alert.
+An intervening human decision is preserved. Ambiguous followup results are quarantined
+in run evidence rather than creating another draft.
 
 Structured results are checked locally before storage. Each evidence URL must appear
 in the verifier's actual tool results or citation trail; excerpts and supported or
@@ -66,12 +108,25 @@ story from the same origin, missing freshness, or search snippets alone remains
 `needs_review`. Conflicting claims are labelled `contradicted`. Known old reports are
 excluded. Source independence and quoted claims still require human judgement: an
 opened URL proves the research trail, not that every model claim is correct.
+New verification responses classify each source as `incident_evidence`, `attacker_claim`,
+or `background`. Only incident evidence can corroborate the cyber event. An operator's
+profile can prove maritime relevance but is not another attack confirmation. Claim
+relays remain claims even when many sites repeat them. Conflicting roles for canonical
+URL aliases fail closed. Existing untyped evidence can still receive explicit web-curator
+review, but cannot enable one-click Telegram acceptance.
+Each report is validated separately: one invalid report does not discard valid reports
+in the same response. Excluded reports produce a batch warning on retained evidence.
+English month names are normalized without inventing day-level precision. A completed
+response may contain a dangling in-progress tool item; it contributes no accepted
+sources or completed tool calls. Failed or incomplete overall responses still fail.
 
-Every result is a pending candidate. A new `supported` candidate creates a durable
-editorial Telegram alert when the review chat is configured. The editor sees the
-proposed description and links, then accepts it or replies with `/reject` and an
-explanation. Reports marked `needs_review` or `contradicted` remain in the web queue.
-Publication in either surface requires at least two independent reporting origins.
+Every result is a pending candidate. A configured private editorial chat receives
+pending AI drafts, including `needs_review` and `contradicted` reports, clearly marked
+for further verification. These drafts have no Telegram acceptance action. The editor
+can inspect the evidence in MCAD or reply with `/reject` and an explanation. Subscriber
+research alerts remain restricted to supported new reports; possible updates and
+duplicates never alert subscribers. Publication in either surface requires at least
+two independent reporting origins.
 Explained rejections become confirmed regression cases for the prompt workflow.
 See [the operations guide](operations.md) for the review chat configuration.
 
@@ -83,11 +138,33 @@ Publication records the reviewed proposal and evidence snapshot. Existing Excel 
 behaviour and the current Telegram message format are unchanged.
 
 Discovery distinguishes a new incident from a fresh development in an older incident.
-An update must contain new facts corroborated by two independent sources. Reference
+Developments explicitly carry `kind: material_update` for changed facts or
+`kind: source_update` for newly published independent corroboration of known facts.
+Source additions retain the original incident/first-report dates and use the new
+source's publication time for collection freshness. Saved older Responses without
+this discriminator are read as material updates; they gain no new approval authority.
+A factual update must contain new facts corroborated by two independent sources. Reference
 overlap and matching incident details can suggest a target. A reviewer resolves
 uncertain matches. Approved updates keep the original record and extend its published
-history and references. Reposted facts stay out of the review queue. Known analytics
+history and references. Reposts without new evidence stay out of the review queue. Known analytics
 URL parameters are ignored when comparing sources.
+
+An additional independent source remains useful even when incident facts are already
+known. Such a finding becomes a source-only proposal for the same published incident,
+or augments the same untouched pending report. Research captures pending content
+snapshots before paid requests; intervening reviewer changes are preserved and new
+unapplied evidence is retained in the run audit. Refreshes preserve original citations,
+quotes, reporting-origin labels, contradictions and earlier observations. Actually
+reopened pages can supply new checked evidence; omitted cached pages do not get a new
+check timestamp. Conflicting source roles or reporting origins remain reviewable.
+
+One genuinely new citation can be approved without changing published facts. Factual
+changes still require two independent origins and explicit reviewer confirmation.
+Tracking/www/default-port aliases do not count as new citations. Reviewed field changes
+are appended to the incident's searchable development history with only the facts and
+evidence the reviewer accepted, in the same transaction as the revision. Later research
+receives that history; accepting a source addition alone does not invent a new factual
+development. Original identifiers, workbook provenance and prior excerpts survive.
 
 Research alerts use their own durable outbox and per-recipient delivery state. Temporary
 Telegram failures retry with backoff; opt-outs and reviewed reports cancel unsent research
@@ -103,19 +180,70 @@ container; see [CI](ci.md).
 
 ## Usage and verification
 
-Each run uses at most two Responses API requests. One third of the web-tool allowance
-goes to discovery and the remainder to verification (default 5 + 10). Empty discovery
-results finish after the first request. Output limits are 4,500 and 9,000 tokens.
+Each run uses at most three Responses API requests. One third of the web-tool allowance
+is split between primary and complementary discovery, and the remainder goes to
+verification (default 5 + 5 + 20). With fewer than six allowed tool calls the second pass
+is budget-skipped and the run is visibly partial. Empty first-pass results still trigger
+the second pass. Output limits are 4,500 tokens per discovery and 9,000–18,000 for verification.
 Run history stores provider-reported input/output tokens, observed web-tool calls,
-candidate counts, timestamps and sanitized errors. Some interrupted requests can incur
+billable search counts, stage-level usage and rate snapshots, candidate counts,
+timestamps and sanitized errors. Billable search counts prefer provider
+`tool_usage.web_search.num_requests`; otherwise only known, completed search actions
+are counted. Open-page and find actions do not add a search fee. Token estimates
+separate uncached input, cached reads, cache writes and output. Optional cached-read,
+30-minute-write and 12-hour-write rates can be supplied per model stage. Without a
+cached-read rate, full input pricing is explicitly labelled as conservative. Missing
+write rates or incomplete usage produce an unavailable estimate rather than zero.
+If a request fails without returning usage, the full-run estimate stays unavailable;
+`knownEstimatedUsd` retains priced stages without implying the missing request was free.
+Some interrupted requests can incur
 cost without a returned usage report. These controls limit work; they are not a hard
 dollar spending cap. Use the OpenAI project's Usage view for actual billing.
+
+The administrator sees UTC daily search checks and each run's actual window, requested
+scope, returned queries, pass status, deferred verification and remaining limitations.
+Requested categories do not prove those categories were searched exhaustively. Missing
+queries, repeated primary queries, reached limits and failed passes remain visible.
+Legacy runs without coverage records are not counted as completed sweeps. Migration 11
+adds separate JSON coverage storage without changing usage history or enabling AI.
+No search status claims that every maritime incident on the open web has been captured.
+See the [agreed discovery scope and verification plan](specs/discovery-coverage/spec.md).
+
+The local Python runner accepts an optional exact, timezone-aware `reporting_window`
+for controlled comparisons. It rejects future, reversed or over-seven-day windows
+before claiming a paid run; quotas and run timestamps still use actual wall time.
+Explicit comparisons do not expand to a UTC day, and precise post-cutoff sources are
+excluded. Cutoff-day sources with no publication time remain uncertain. The web/API
+settings routes and default scheduling are unchanged. See the [local benchmark method](specs/discovery-coverage/local-benchmark.md).
 
 Automated tests inject synthetic Responses payloads and block external HTTP. They cover
 the independent switches, schedule and quota, overlapping calls, pausing at a paid
 boundary, malformed/refused/incomplete responses, evidence provenance, stale reports,
 duplicates, and the absence of publication or notifications. They do not establish live
 model access, live source quality, or a measured per-run price.
+
+## Local live pilot, 23 November 2026
+
+The user requested real incident discovery using separate test credentials and a
+private test Telegram bot. No production credentials or production database were
+used. Diagnostic Luna discovery returned no candidates. A wider seven-day discovery
+and verification sequence using Sol for both stages stored two pending reports and
+delivered them to the test reviewer. Both still required further source verification;
+neither was published. Model, prompt and time-window changes were combined, so this
+does not establish a controlled model comparison or retrieval recall.
+
+The completed paid discovery and verification stages together were estimated at
+$0.371381 from returned usage and configured standard rates. All diagnostic stages
+with returned usage totalled approximately $0.50. These are estimates, not reconciled
+billing or measured daily spending. One verification request returned HTTP 503; its
+missing usage cannot establish that it was free. Captured successful responses were
+reprocessed locally without additional provider calls. Replaying the same verification
+on a disposable archive copy left the candidate count at two, preventing two repeats.
+
+A finite local pilot was configured for three runs per day, with a cutoff on
+24 November. It requires the local process and computer to remain running. Feedback
+prompt analysis was not enabled. Raw responses, databases and credentials are excluded
+from Git and CI.
 
 API contracts were checked against the official OpenAI documentation:
 [web search](https://developers.openai.com/api/docs/guides/tools-web-search),

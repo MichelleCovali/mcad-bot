@@ -4,7 +4,7 @@ import math
 import re
 import hashlib
 from datetime import date, datetime
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote_plus, urlsplit, urlunsplit
 from .models import Candidate, IncidentRevision
 
 from sqlalchemy import select, text, update
@@ -61,6 +61,30 @@ def source_identity(url):
     return url
 
 
+SOURCE_TRACKING_QUERY_KEYS = frozenset({
+    "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "igshid", "yclid", "_ga", "_gl",
+})
+
+
+def source_reference_key(url):
+    """Compare validated citations while retaining their original URL and evidence.
+
+    Tracking tags do not make a new reference. Article-specific query values and
+    nondefault ports remain meaningful; no website is fetched or inferred equal.
+    """
+    parsed = urlsplit(url)
+    port = parsed.port
+    if port == {"http": 80, "https": 443}.get(parsed.scheme.lower()):
+        port = None
+    query = []
+    for component in parsed.query.split("&"):
+        key = unquote_plus(component.partition("=")[0]).casefold()
+        if not key.startswith("utm_") and key not in SOURCE_TRACKING_QUERY_KEYS:
+            query.append(component)
+    return (parsed.scheme.lower(), (parsed.hostname or "").lower().removeprefix("www.").rstrip("."),
+        port, parsed.path.rstrip("/") or "/", "&".join(query))
+
+
 def normalize_payload(payload, existing=None):
     if not isinstance(payload, dict):
         raise ValueError("incident must be an object")
@@ -92,17 +116,42 @@ def normalize_payload(payload, existing=None):
     effective_end = values.get("year_end", getattr(existing, "year_end", None))
     if effective_year and effective_end and effective_end < effective_year:
         raise ValueError("year_end cannot precede year")
-    if "latitude" in values or "longitude" in values:
-        if "latitude" not in values or "longitude" not in values:
-            raise ValueError("latitude and longitude must be supplied together")
-        lat, lng = values["latitude"], values["longitude"]
+    coordinate_fields = {"latitude", "longitude"}
+    supplied_coordinates = coordinate_fields.intersection(values)
+    if supplied_coordinates and supplied_coordinates != coordinate_fields:
+        raise ValueError("latitude and longitude must be supplied together")
+    previous_precision = getattr(existing, "location_precision", None)
+    precision = values.get("location_precision", previous_precision)
+    is_headquarters = precision == "victim_headquarters"
+    if previous_precision == "victim_headquarters" and not is_headquarters:
+        if not supplied_coordinates:
+            raise ValueError("Replace or clear both headquarters coordinates when changing the location accuracy.")
+        # The old address and source refer to the headquarters point.
+        values.setdefault("location_name", "")
+        values.setdefault("location_source", "")
+    if supplied_coordinates or is_headquarters:
+        lat = values.get("latitude", getattr(existing, "latitude", None))
+        lng = values.get("longitude", getattr(existing, "longitude", None))
         if (lat is None) != (lng is None):
             raise ValueError("latitude and longitude must both be null or both numbers")
+        if is_headquarters and lat is None:
+            raise ValueError("A headquarters reference requires latitude and longitude.")
         if lat is not None:
-            for key, limit in [("latitude", 90), ("longitude", 180)]:
-                value = values[key]
-                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or abs(value) > limit:
+            for key, value, limit in [("latitude", lat, 90), ("longitude", lng, 180)]:
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or abs(value) > limit or not math.isfinite(value):
                     raise ValueError(f"{key} is outside its valid coordinate range")
+    if is_headquarters:
+        name = values.get("location_name", getattr(existing, "location_name", ""))
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("A headquarters reference requires a headquarters address.")
+        try:
+            source = safe_url(values.get("location_source", getattr(existing, "location_source", "")))
+        except ValueError:
+            source = None
+        if not source:
+            raise ValueError("A headquarters reference requires an HTTP(S) location source.")
+        if "location_source" in values:
+            values["location_source"] = source
     if "status" in values and values["status"] not in {"pending", "published"}:
         raise ValueError("status must be pending or published")
     if "source_url" in values:
@@ -135,8 +184,8 @@ def _replace_relations(incident, values):
     if "reference_urls" in values or "sources" in values or "source_url" in values:
         sources = values.pop("sources", None)
         urls = values.pop("reference_urls", None)
+        existing_sources = {source.url: source for source in incident.sources}
         if sources is not None or urls is not None:
-            existing_sources = {source.url: source for source in incident.sources}
             updated_sources = []
             seen = set()
             for raw in (sources or []) + [{"url": url} for url in (urls or [])]:
@@ -152,7 +201,11 @@ def _replace_relations(incident, values):
                     updated_sources.append(source)
             incident.sources[:] = updated_sources
         if incident.source_url and all(source.url != incident.source_url for source in incident.sources):
-            incident.sources.append(IncidentSource(url=incident.source_url, short_name=incident.reference_short or ""))
+            # A replacement list can omit the main reference while source_url
+            # still retains it. Reuse that row rather than delete/reinsert the
+            # same unique (incident, URL) key, keeping its original evidence.
+            incident.sources.append(existing_sources.get(incident.source_url) or
+                IncidentSource(url=incident.source_url, short_name=incident.reference_short or ""))
     for field, model in [("organisations", Organisation), ("actors", Actor), ("locations", Location)]:
         if field not in values:
             continue
@@ -284,6 +337,35 @@ def apply_reviewed_incident_update(
     evidence["reviewedUpdateSources"] = list(dict.fromkeys(
         safe_url(source["url"]) for source in selected_sources
     ))
+    reviewed_changes = {camel_case(key): value for key, value in values.items()
+        if key in REVIEW_UPDATE_FIELDS}
+    recorded_at = utcnow()
+    if reviewed_changes:
+        # Future discovery reads this same development history. Record only the
+        # facts the reviewer actually selected, not the AI's unapproved summary.
+        raw = json.loads(json.dumps(incident.raw_fields or {}))
+        previous = raw.get("_incidentUpdates")
+        previous = previous if isinstance(previous, list) else []
+        material = evidence.get("materialUpdate")
+        material = material if isinstance(material, dict) else {}
+        selected_keys = {source_reference_key(url) for url in evidence["reviewedUpdateSources"]}
+        source_evidence = []
+        for source in evidence.get("sources") or []:
+            if not isinstance(source, dict):
+                continue
+            try:
+                url = safe_url(source.get("url"))
+            except ValueError:
+                continue
+            if url and source_reference_key(url) in selected_keys:
+                source_evidence.append(source)
+        entry = {"candidateId": candidate.id, "publishedAt": iso(recorded_at),
+            "reportedAt": material.get("reportedAt"),
+            "summary": "\n".join(f"{field}: {value}" for field, value in reviewed_changes.items()),
+            "reviewedFields": reviewed_changes, "sourceUrls": evidence["reviewedUpdateSources"],
+            "sourceEvidence": source_evidence}
+        raw["_incidentUpdates"] = [*previous, entry]
+        values["raw_fields"] = raw
 
     claimed = session.execute(update(Candidate).where(
         Candidate.id == candidate.id,
@@ -303,7 +385,7 @@ def apply_reviewed_incident_update(
         Incident.id == incident.id,
         Incident.status == "published",
         Incident.updated_at == incident.updated_at,
-    ).values(**values, updated_at=utcnow()))
+    ).values(**values, updated_at=recorded_at))
     if changed.rowcount != 1:
         raise ReviewConflict(
             "stale_target", "The incident changed since it was opened. Reload and compare."
@@ -405,7 +487,7 @@ def merge_incident_sources(incident, new_sources):
         try:
             normalized = safe_url(url)
             if normalized:
-                identities.add(source_identity(normalized))
+                identities.add(source_reference_key(normalized))
         except ValueError:
             # Preserve legacy references that predate URL validation.
             identities.add(url)
@@ -428,7 +510,7 @@ def merge_incident_sources(incident, new_sources):
             raise ValueError("Source names and excerpts must be text.")
 
         # Keep existing metadata when this URL is already recorded.
-        identity = source_identity(url)
+        identity = source_reference_key(url)
         if identity not in identities:
             identities.add(identity)
             merged[url] = {
@@ -492,7 +574,7 @@ def revision_dict(revision):
     before, after = revision.before_snapshot, revision.after_snapshot
     changes = []
     for field in dict.fromkeys([*before, *after]):
-        if field in {"updatedAt", "sources", "rawFields", "provenance", "description"}:
+        if field in {"updatedAt", "sources", "rawFields", "provenance", "description", "updates"}:
             continue
         if before.get(field) != after.get(field):
             changes.append({"field": field, "before": before.get(field), "after": after.get(field)})

@@ -4,6 +4,7 @@ import {
   createIncidentClient,
   createAdminClient,
   createWorkspaceClient,
+  HEADQUARTERS_PRECISION,
   hasCoordinates,
   safeReferenceUrl,
   filterIncidents,
@@ -581,6 +582,9 @@ test("review rejects invented date precision, unsafe references and incomplete c
     { month: "1.5" },
     { year: "2024.5" },
     { year: "2025", yearEnd: "2024" },
+    { dateStart: "2025-02-29" },
+    { dateStart: "2025-09-12", month: "8" },
+    { dateStart: "2025-09-12", year: "2024" },
     { latitude: "52" },
     { latitude: "91", longitude: "4", locationPrecision: "exact" },
     { latitude: "52", longitude: "4", locationPrecision: "unknown" },
@@ -590,6 +594,22 @@ test("review rejects invented date precision, unsafe references and incomplete c
     assert.throws(() =>
       reviewedIncidentPayload({ title: "Fixture", ...values }),
     );
+});
+
+test("a verified day survives review, while clearing it preserves only available precision", () => {
+  const proposed = candidateDraft({ title: "Reviewed event", proposedFields: {
+    date_start: "2024-05-09", date_text: "9 May 2024", date_precision: "day",
+  } });
+  assert.equal(proposed.dateStart, "2024-05-09");
+  const published = reviewedIncidentPayload(proposed);
+  assert.equal(published.dateStart, "2024-05-09");
+  assert.equal(published.dateText, "9 May 2024");
+  assert.equal(published.datePrecision, "day");
+  assert.equal(published.year, 2024);
+  assert.equal(published.month, "5");
+  const monthOnly = reviewedIncidentPayload({ ...proposed, dateStart: "", dateText: "", year: "2024", month: "5" });
+  assert.equal(monthOnly.dateStart, undefined);
+  assert.equal(monthOnly.datePrecision, "month");
 });
 
 test("implicit form submission during rejection cannot publish or create an incident", async () => {
@@ -704,15 +724,31 @@ test("public detail keeps normalized fields visible beside AI provenance or part
     const { IncidentDetails } = await server.ssrLoadModule(
       "/src/components/IncidentDetails.jsx",
     );
+    for (const [summary, description, expected] of [
+      ["Current reviewed summary.", "", /Current reviewed summary\./],
+      ["Current reviewed summary.", "Older description.", /Current reviewed summary\./],
+      ["", "Legacy incident description.", /Legacy incident description\./],
+      ["", "", /No summary recorded\./],
+    ]) {
+      const [incident] = validateIncidents([record({ summary, description })]);
+      const detail = renderToStaticMarkup(createElement(IncidentDetails, { incident }));
+      assert.match(detail, expected);
+      assert.doesNotMatch(detail, /Older description\./);
+    }
     const incident = record({
       qa: "AB",
       referenceNumber: "fixture-ref",
       month: "9",
       yearEnd: 2024,
       victimTypeShort: "Port",
+      victimIdentity: "Harbour Alpha",
+      affectedSystem: "Booking system",
       method: "Navigation interference",
       motiveShort: "Unknown motive",
       impactShort: "Brief disruption",
+      countermeasures: "Isolated affected workstations",
+      dateStart: "2024-09-16",
+      datePrecision: "day",
       referenceShort: "Fixture citation",
       rawFields: { _aiReview: { evidence: {} } },
     });
@@ -724,6 +760,15 @@ test("public detail keeps normalized fields visible beside AI provenance or part
     assert.match(internalOnly, /Brief disruption/);
     assert.match(internalOnly, /Fixture citation/);
     assert.doesNotMatch(internalOnly, /Original record/);
+    const [visibleFacts, collapsedDetails] = internalOnly.split("<details");
+    for (const value of ["Harbour Alpha", "Booking system", "Navigation interference", "Brief disruption", "Isolated affected workstations", "2024-09-16"])
+      assert.ok(visibleFacts.includes(value), `Expected ${value} above the classification disclosure`);
+    assert.doesNotMatch(collapsedDetails, /Navigation interference|Brief disruption/);
+    const unknown = renderToStaticMarkup(createElement(IncidentDetails, {
+      incident: { ...incident, affectedSystem: "Unknown", impactShort: "", countermeasures: null, datePrecision: "month", dateText: "2024-09" },
+    }));
+    assert.doesNotMatch(unknown, /Affected system|Countermeasures|2024-09-16/);
+    assert.match(unknown, /<dt>Incident date<\/dt><dd>2024-09<\/dd>/);
     const partial = renderToStaticMarkup(
       createElement(IncidentDetails, {
         incident: {
@@ -744,6 +789,21 @@ test("public detail keeps normalized fields visible beside AI provenance or part
       }),
     );
     assert.equal(original.match(/Navigation interference/g).length, 1);
+    const [headquartersIncident] = validateIncidents([record({
+      incidentCountry: "", locationName: "1 Example Road, Stavanger",
+      locationPrecision: HEADQUARTERS_PRECISION,
+      locationSource: "https://example.invalid/contact",
+    })]);
+    const headquarters = renderToStaticMarkup(createElement(IncidentDetails, { incident: headquartersIncident }));
+    assert.match(headquarters, /<dt>Incident location<\/dt><dd>Site unconfirmed<\/dd>/);
+    assert.match(headquarters, /<dt>Victim headquarters<\/dt><dd>1 Example Road, Stavanger<\/dd>/);
+    assert.match(headquarters, /<dt>Headquarters coordinates<\/dt><dd>52, 4<\/dd>/);
+    assert.match(headquarters, /Show headquarters on map/);
+    assert.match(headquarters, /<dt>Headquarters source<\/dt><dd><a href="https:\/\/example.invalid\/contact"/);
+    const withIncidentCountry = renderToStaticMarkup(createElement(IncidentDetails, {
+      incident: { ...headquartersIncident, incidentCountry: "Denmark" },
+    }));
+    assert.match(withIncidentCountry, /<dt>Incident location<\/dt><dd>Denmark<\/dd>/);
   } finally {
     await server.close();
   }
@@ -764,6 +824,31 @@ test("clusters keep co-located incidents distinct and exclude only unmapped reco
     leaves.map((feature) => feature.properties.incident.id).sort(),
     ["same-place", "test-1"],
   );
+});
+
+test("headquarters points count as map references without filling the incident country", () => {
+  const locationName = "1 Example Road, Stavanger";
+  const draft = candidateDraft({ proposedFields: {
+    title: "HQ reference fixture", locationName, locationPrecision: HEADQUARTERS_PRECISION,
+    latitude: 52, longitude: 4, victimCountry: "Norway", incidentCountry: "",
+    locationSource: "https://example.invalid/contact",
+  } });
+  const review = reviewedIncidentPayload(draft);
+  assert.equal(review.locationPrecision, HEADQUARTERS_PRECISION);
+  assert.equal(review.incidentCountry, undefined);
+  assert.throws(() => reviewedIncidentPayload({ ...draft, latitude: "", longitude: "" }), /headquarters address, both coordinates/);
+  assert.throws(() => reviewedIncidentPayload({ ...draft, locationSource: "" }), /public source URL/);
+  const records = validateIncidents([
+    record(),
+    { ...review, id: "headquarters" },
+  ]);
+  const index = createIncidentIndex(records);
+  const [cluster] = index.getClusters([-180, -90, 180, 90], 5);
+  assert.equal(cluster.properties.point_count, 2);
+  assert.equal(cluster.properties.headquartersCount, 1);
+  const search = createIncidentSearchIndex(records);
+  assert.deepEqual(searchIncidentIndex(search, "Stavanger", { country: "norway" }, "victimCountry").map(({ id }) => id), ["headquarters"]);
+  assert.deepEqual(searchIncidentIndex(search, "Stavanger", { country: "norway" }, "incidentCountry"), []);
 });
 
 test("workbook import uses the selected binary file and bearer authentication", async () => {
