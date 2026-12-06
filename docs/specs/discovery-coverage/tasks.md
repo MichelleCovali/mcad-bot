@@ -2,6 +2,10 @@
 
 ## Current local accuracy validation
 
+- [x] Audit production discoveries and stored decisions against a public reference for 1–6 December. Compared discovery, deferred verification, review drafts, and the archive. Recorded evidence for a new incident stalled in verification and follow-ups absent from the retained results. The operations snapshot stays outside Git.
+- [x] Verify administrator usage history for 7 and 30 UTC days, including partially priced runs and older records. Backend suite passed 409 tests with PostgreSQL and the workbook. Frontend and Sites suites passed 56 and 4 tests, respectively.
+- [x] Inspect the usage UI using a disposable local ledger with live workers disabled. Signed in as an administrator, switched periods, and confirmed a timeout retained its partial spend both in the daily view and in recent runs.
+
 - [x] Default new monitor configurations to 60 actions and verify saved budgets survive upgrades.
 - [x] Run the default 60-action worker against a sealed reference for 1 December and audit its sources, drafts and usage.
 - [x] Verify explicit timeout reporting and an accurate retained-discovery count after a failed verification request.

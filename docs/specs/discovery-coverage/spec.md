@@ -64,6 +64,14 @@ the automatic window and shows reuse statistics without a manual lookback contro
 
 ## Verification
 
+Agreed 6 December: audit the live production interval against an independent public
+reference and the persisted research and review records. Distinguish missed discovery,
+deferred verification, unsupported claims, and saved drafts. Sampled public evidence
+cannot establish global recall. In the administrator's Discovery view, show monitoring
+usage by day for 7 and 30 UTC days, including recorded cost, failed and partially priced
+runs, tokens, and drafts. Include cost from successful stages of incomplete runs and
+label missing estimates. The view is read-only and uses the existing monitor ledger.
+
 Agreed update reliability extension, 24 November: new reporting must be matched to
 the same archived event despite a rewritten headline or incomplete model date fields,
 using original source identity, affected entity and compatible event chronology.

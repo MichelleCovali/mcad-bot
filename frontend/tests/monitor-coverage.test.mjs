@@ -8,6 +8,8 @@ let server;
 let DailySearchCoverage;
 let RunSearchCoverage;
 let AutomaticReportingWindow;
+let MonitorUsageHistory;
+let MonitorRunSpend;
 let monitorSettingsDraft;
 
 before(async () => {
@@ -18,12 +20,65 @@ before(async () => {
     esbuild: { jsx: "automatic" },
     optimizeDeps: { noDiscovery: true, entries: [] },
   });
-  ({ DailySearchCoverage, RunSearchCoverage, AutomaticReportingWindow, monitorSettingsDraft } = await server.ssrLoadModule(
+  ({ DailySearchCoverage, RunSearchCoverage, AutomaticReportingWindow, MonitorUsageHistory, MonitorRunSpend, monitorSettingsDraft } = await server.ssrLoadModule(
     "/src/components/AIMonitorSettings.jsx",
   ));
 });
 
 after(async () => { await server?.close(); });
+
+const usageDay = (dateUTC, usage = {}) => ({
+  dateUTC, runs: 0, failedRuns: 0, unpricedRuns: 0, knownEstimatedUsd: null,
+  inputTokens: 0, outputTokens: 0, candidatesCreated: 0, billableSearchCalls: null, ...usage,
+});
+
+test("usage history defaults to seven UTC days and includes priced stages of incomplete runs", () => {
+  const html = renderToStaticMarkup(createElement(MonitorUsageHistory, {
+    history: { timezone: "UTC", windowDays: 30, days: [
+      usageDay("2026-11-29", { runs: 1, knownEstimatedUsd: 99 }),
+      usageDay("2026-11-30"),
+      usageDay("2026-12-01"),
+      usageDay("2026-12-02"),
+      usageDay("2026-12-03"),
+      usageDay("2026-12-04", { runs: 1, failedRuns: 1, unpricedRuns: 1 }),
+      usageDay("2026-12-05", { runs: 1, knownEstimatedUsd: 0, billableSearchCalls: 0 }),
+      usageDay("2026-12-06", { runs: 2, failedRuns: 1, unpricedRuns: 1, knownEstimatedUsd: 1.234567,
+        inputTokens: 1700, outputTokens: 200, candidatesCreated: 3, billableSearchCalls: 6 }),
+    ] },
+  }));
+  assert.match(html, /<option value="7" selected="">Last 7 days<\/option>/);
+  assert.match(html, /<option value="30">Last 30 days<\/option>/);
+  assert.match(html, /Recorded API spend<\/p><strong>\$1\.234567<\/strong>/);
+  assert.match(html, /Runs<\/p><strong>4<\/strong>/);
+  assert.match(html, /Failed runs<\/p><strong>2<\/strong>/);
+  assert.match(html, /Drafts added<\/p><strong>3<\/strong>/);
+  assert.match(html, /2 runs have incomplete or unavailable cost estimates/);
+  assert.match(html, /Date \(UTC\)/);
+  assert.match(html, /2026-12-06<\/time><\/th><td>\$1\.234567<small>Partial<\/small><\/td>/);
+  assert.match(html, /2026-12-05<\/time><\/th><td>\$0\.00<\/td>/);
+  assert.match(html, /2026-12-04<\/time><\/th><td>Unavailable<\/td>/);
+  assert.match(html, /<td>1,700<\/td><td>200<\/td><td>6<\/td><td>3<\/td>/);
+  assert.doesNotMatch(html, /2026-11-29|\$99/);
+});
+
+test("empty and older monitor usage cannot appear as zero-dollar estimates", () => {
+  const unavailable = renderToStaticMarkup(createElement(MonitorUsageHistory));
+  assert.match(unavailable, /Usage history is unavailable/);
+  const empty = renderToStaticMarkup(createElement(MonitorUsageHistory, {
+    history: { days: [usageDay("2026-12-06")] },
+  }));
+  assert.match(empty, /No runs were recorded in this period/);
+  assert.match(empty, /Recorded API spend<\/p><strong>—<\/strong>/);
+  assert.doesNotMatch(empty, /\$0\.00/);
+});
+
+test("recent runs distinguish partial, unavailable, and zero-cost estimates", () => {
+  const render = (entry) => renderToStaticMarkup(createElement(MonitorRunSpend, { entry }));
+  assert.equal(render({ status: "failed", knownEstimatedUsd: 0.294 }), "<span>$0.294 recorded (partial estimate)</span>");
+  assert.equal(render({ status: "interrupted", knownEstimatedUsd: 1, estimatedUsd: 1 }), "<span>$1.00 recorded (partial estimate)</span>");
+  assert.equal(render({ status: "completed", knownEstimatedUsd: 0, estimatedUsd: 0 }), "<span>$0.00</span>");
+  assert.equal(render({ status: "completed", knownEstimatedUsd: null }), "<span>Estimate unavailable</span>");
+});
 
 test("daily search checks keep unfinished and unaudited work visible without claiming complete incident coverage", () => {
   const html = renderToStaticMarkup(createElement(DailySearchCoverage, {

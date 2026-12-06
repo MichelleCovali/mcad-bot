@@ -1,5 +1,6 @@
 """Provider usage accounting checks use synthetic responses and no credentials."""
 from copy import deepcopy
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -105,6 +106,42 @@ def test_incomplete_usage_does_not_masquerade_as_a_complete_cost(usage_database,
     assert run["estimatedUsd"] is None
     assert stage["estimateBasis"] == basis
     assert stage["usage"] == usage
+
+
+def test_usage_history_retains_known_cost_from_incomplete_runs(usage_database, monkeypatch):
+    now = datetime(2026, 12, 6, 0, 5)
+    midnight = now.replace(minute=0)
+    monkeypatch.setattr("mcad.ai_monitor.utcnow", lambda: now)
+    settings = Settings(enable_workers=False)
+    update_monitor_settings(usage_database, settings, {"dailyWarningUsd": .2})
+    with usage_database.begin() as session:
+        session.add_all([
+            AIRun(started_at=midnight - timedelta(days=30), status="completed",
+                stages=[{"estimatedMicros": 900_000}]),
+            AIRun(started_at=midnight - timedelta(days=29), status="completed",
+                stages=[{"estimatedMicros": 0, "billableSearchCalls": 0}]),
+            AIRun(started_at=midnight - timedelta(seconds=1), status="completed",
+                stages=[{"estimatedMicros": 110_000, "billableSearchCalls": 2}], candidates_created=1),
+            AIRun(started_at=midnight, status="failed", input_tokens=12_000, output_tokens=250,
+                stages=[{"estimatedMicros": 245_000, "billableSearchCalls": 3}],
+                coverage={"verification": {"usageMissing": True}}),
+            AIRun(started_at=now, status="running", stages=[{"estimatedMicros": 0}]),
+            AIRun(started_at=midnight + timedelta(days=1), status="completed",
+                stages=[{"estimatedMicros": 800_000}]),
+        ])
+
+    status = get_monitor_status(usage_database, settings)
+    history = status["usageHistory"]
+    assert history["timezone"] == "UTC" and history["windowDays"] == len(history["days"]) == 30
+    first, yesterday, today = history["days"][0], *history["days"][-2:]
+    assert first["dateUTC"] == "2026-11-07" and first["knownEstimatedUsd"] == first["billableSearchCalls"] == 0
+    assert history["days"][1]["knownEstimatedUsd"] is None
+    assert yesterday["dateUTC"] == "2026-12-05" and yesterday["candidatesCreated"] == 1
+    assert today == {"dateUTC": "2026-12-06", "runs": 2, "failedRuns": 1, "unpricedRuns": 2,
+        "knownEstimatedUsd": .245, "inputTokens": 12_000, "outputTokens": 250,
+        "candidatesCreated": 0, "billableSearchCalls": 3}
+    assert status["usageToday"]["knownEstimatedUsd"] == .245
+    assert status["usageToday"]["warning"] is True
 
 
 def test_unknown_search_action_is_not_counted_as_free(usage_database):

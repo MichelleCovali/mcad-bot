@@ -30,6 +30,7 @@ from .research_journal import journal_context, record_response_resources
 
 LEASE_SECONDS = 900
 LEASE_NAME = "ai_monitor_run"
+USAGE_HISTORY_DAYS = 30
 SETTING_FIELDS = {"enabled", "runsPerDay", "lookbackHours", "maxCandidates", "maxToolCalls", "costRates", "dailyWarningUsd", "scopeFocus"}
 RATE_FIELDS = {"discoveryInput", "discoveryOutput", "verificationInput", "verificationOutput", "webCalls"}
 OPTIONAL_RATE_FIELDS = {
@@ -159,6 +160,29 @@ def run_dict(run):
         "coverage": run.coverage or {}}
 
 
+def _usage_history(runs, first_day):
+    days = {(first_day + timedelta(days=index)).date().isoformat(): {
+        "runs": 0, "failedRuns": 0, "unpricedRuns": 0, "knownEstimatedUsd": None,
+        "inputTokens": 0, "outputTokens": 0, "candidatesCreated": 0, "billableSearchCalls": None,
+    } for index in range(USAGE_HISTORY_DAYS)}
+    for run in runs:
+        day = days[run.started_at.date().isoformat()]
+        summary = run_dict(run)
+        day["runs"] += 1
+        day["failedRuns"] += run.status in {"failed", "interrupted"}
+        day["unpricedRuns"] += summary["estimatedUsd"] is None or run.status in {"running", "interrupted"}
+        for field in ("inputTokens", "outputTokens", "candidatesCreated"):
+            day[field] += summary[field]
+        if summary["knownEstimatedUsd"] is not None:
+            day["knownEstimatedUsd"] = round((day["knownEstimatedUsd"] or 0) + summary["knownEstimatedUsd"], 6)
+        searches = [stage["billableSearchCalls"] for stage in run.stages or []
+                    if stage.get("billableSearchCalls") is not None]
+        if searches:
+            day["billableSearchCalls"] = (day["billableSearchCalls"] or 0) + sum(searches)
+    return {"timezone": "UTC", "windowDays": USAGE_HISTORY_DAYS,
+            "days": [{"dateUTC": date, **totals} for date, totals in days.items()]}
+
+
 def get_monitor_status(factory, settings):
     now = utcnow()
     # A separate read avoids opening a nested transaction on SQLite's shared connection.
@@ -173,7 +197,12 @@ def get_monitor_status(factory, settings):
         reason = "AI search is blocked by the server switch." if not server_enabled else "An OpenAI API key is not configured." if not key_configured else "AI search is paused in settings." if not config.enabled else None
         next_run = (runs[0].started_at + timedelta(days=1 / config.runs_per_day)) if runs else now
         today = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        today_runs = list(session.scalars(select(AIRun).where(AIRun.started_at >= today, AIRun.started_at < today + timedelta(days=1))))
+        first_day = today - timedelta(days=USAGE_HISTORY_DAYS - 1)
+        history_runs = list(session.scalars(select(AIRun).where(
+            AIRun.started_at >= first_day, AIRun.started_at < today + timedelta(days=1))))
+        usage_history = _usage_history(history_runs, first_day)
+        today_usage = usage_history["days"][-1]
+        today_runs = [run for run in history_runs if run.started_at >= today]
         used_today = len(today_runs)
         estimates = [run_dict(run)["estimatedUsd"] for run in today_runs]
         estimated_today = round(sum(value for value in estimates if value is not None), 6)
@@ -193,9 +222,11 @@ def get_monitor_status(factory, settings):
             "maxCandidates": config.max_candidates, "maxToolCalls": config.max_tool_calls,
             "costRates": config.cost_rates, "dailyWarningUsd": threshold, "scopeFocus": config.scope_focus,
             "usageToday": {"runs": used_today, "estimatedUsd": estimated_today if priced_ids else None,
-                "unpricedRuns": used_today - len(priced_ids), "approvedIncidents": approved,
+                "knownEstimatedUsd": today_usage["knownEstimatedUsd"],
+                "unpricedRuns": today_usage["unpricedRuns"], "approvedIncidents": approved,
                 "estimatedUsdPerApproved": round(estimated_today / approved, 6) if approved else None,
-                "warning": bool(threshold and estimated_today >= threshold)},
+                "warning": bool(threshold and (today_usage["knownEstimatedUsd"] or 0) >= threshold)},
+            "usageHistory": usage_history,
             "discoveryModel": settings.ai_discovery_model, "verificationModel": settings.ai_verification_model,
             "nextRunAt": iso(next_run) if effective else None,
             "runs": [run_dict(run) for run in runs], "automaticPublication": False,

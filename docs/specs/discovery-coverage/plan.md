@@ -41,6 +41,13 @@ Report verification timeouts distinctly from malformed responses. On failure exp
 count of retained discoveries so review can distinguish an exhausted search from a batch
 awaiting verification.
 
+Production audit and usage: compare the deployed run ledger and draft evidence with an
+independent sample after release. Extend the administrator monitor response with bounded
+daily totals using stored run estimates and retain the existing UTC quota semantics.
+Render the 7-day and 30-day usage views in Discovery and show cost from recorded stages
+on incomplete runs. Verify date boundaries, legacy and partial usage, admin-only access,
+and the local frontend. Prepare the change for review without activating a new search.
+
 Live analysis: run the normal verifier with a single seeded public URL and no supplied
 incident fields. Measure what enters the review queue and inspect the provider trace.
 If a returned citation is absent from the trace, require the verifier to open its exact
