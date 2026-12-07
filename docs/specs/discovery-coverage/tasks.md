@@ -2,6 +2,15 @@
 
 ## Current local accuracy validation
 
+- [x] Verify independent completion and usage for small verification groups. An isolated background simulation saved one group while a second remained in progress and timed out. The success and its recorded cost survived.
+- [x] Verify pauses, partial results, time limits, and subscriber gates. A saved two-origin draft queued both fixture subscribers, while a one-origin draft queued no deliveries. Confirmed the partial status and group details in the local admin with workers disabled.
+- [x] Verify conservative discovery deduplication and lead consumption after a rewritten headline. All 24 orderings of the four Transnet lead fixtures produce one grouped event. Separate events sharing a digest stay separate.
+- [ ] Run a bounded live comparison on the next independently researched interval to measure discovery recall, background provider behavior, and cost.
+
+- [x] Audit production discoveries and stored decisions against a public reference for 1–6 December. Compared discovery, deferred verification, review drafts, and the archive. Recorded evidence for a new incident stalled in verification and follow-ups absent from the retained results. The operations snapshot stays outside Git.
+- [x] Verify administrator usage history for 7 and 30 UTC days, including partially priced runs and older records. Backend suite passed 409 tests with PostgreSQL and the workbook. Frontend and Sites suites passed 56 and 4 tests, respectively.
+- [x] Inspect the usage UI using a disposable local ledger with live workers disabled. Signed in as an administrator, switched periods, and confirmed a timeout retained its partial spend both in the daily view and in recent runs.
+
 - [x] Default new monitor configurations to 60 actions and verify saved budgets survive upgrades.
 - [x] Run the default 60-action worker against a sealed reference for 1 December and audit its sources, drafts and usage.
 - [x] Verify explicit timeout reporting and an accurate retained-discovery count after a failed verification request.

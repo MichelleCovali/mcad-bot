@@ -64,6 +64,28 @@ the automatic window and shows reuse statistics without a manual lookback contro
 
 ## Verification
 
+Agreed 6 December: audit the live production interval against an independent public
+reference and the persisted research and review records. Distinguish missed discovery,
+deferred verification, unsupported claims, and saved drafts. Sampled public evidence
+cannot establish global recall. In the administrator's Discovery view, show monitoring
+usage by day for 7 and 30 UTC days, including recorded cost, failed and partially priced
+runs, tokens, and drafts. Include cost from successful stages of incomplete runs and
+label missing estimates. The view is read-only and uses the existing monitor ledger.
+
+Agreed 7 December: prevent one slow verification request from stalling every lead.
+Verify groups of at most two leads within the existing per-run action allowance.
+Use bounded background Responses for long verification and record each group's
+outcome, returned usage and evidence as it becomes available. Recover unfinished
+leads from the durable queue, and distinguish partial verification from a completed
+check. A pause must block new paid requests. Keep the existing independent-source,
+review and Telegram gates. For discovery, consolidate rewritten headlines only
+when evidence points to the same event, retain the original date and material
+developments, and do not treat unrelated stories on a shared digest as one event.
+Retain late and deferred reports across failures. Expand the bounded deferred queue
+to 60 entries and process unattempted leads ahead of retrying leads. Validate these paths using
+isolated replay and a separately researched public comparison before claiming
+an improvement in live coverage.
+
 Agreed update reliability extension, 24 November: new reporting must be matched to
 the same archived event despite a rewritten headline or incomplete model date fields,
 using original source identity, affected entity and compatible event chronology.

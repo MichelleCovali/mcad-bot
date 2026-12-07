@@ -5,7 +5,8 @@ const rateLabels = {
   verificationInput: "Verification input ($ / 1M tokens)", verificationOutput: "Verification output ($ / 1M tokens)",
   webCalls: "Web search ($ / 1,000 calls)",
 };
-const usd = (amount) => amount == null ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 4 }).format(amount);
+const usd = (amount) => amount == null ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 }).format(amount);
+const usageCount = (value) => value == null ? "—" : value.toLocaleString("en-US");
 
 function readableDate(value) {
   if (!value) return "—";
@@ -34,7 +35,7 @@ const passStatuses = {
   reused: "Reused saved search; no new web discovery",
 };
 const verificationStatuses = {
-  pending: "Not started", running: "In progress", completed: "Completed",
+  pending: "Not started", running: "In progress", completed: "Completed", partial: "Partial results saved",
   not_needed: "No candidates required verification", failed: "Failed",
 };
 
@@ -95,6 +96,7 @@ export function RunSearchCoverage({ coverage }) {
   const completed = new Set(passes.filter((pass) => pass?.status === "completed").map((pass) => pass.name));
   const completedCount = ["primary", "gap_check"].filter((name) => completed.has(name)).length;
   const verification = coverage.verification || {};
+  const groups = Array.isArray(verification.batches) ? verification.batches : [];
   const reuse = coverage.resourceReuse;
   const limitations = recordedText(coverage.limitations);
   return <details className="workspace-card workspace-disclosure">
@@ -106,6 +108,13 @@ export function RunSearchCoverage({ coverage }) {
       <SearchQueries queries={pass.queries} />
     </section>)}
     <p>Verification: {recordedCount(verification.leadsSelected)} leads selected · {recordedCount(verification.leadsDeferred)} deferred · {recordedCount(verification.recheckedReports)} existing drafts rechecked · {recordedCount(verification.updatedReports)} drafts updated.</p>
+    {groups.length > 0 && <section aria-label="Verification groups">
+      <h4>Verification groups</h4>
+      <p>{groups.filter((group) => group.status === "completed").length} of {groups.length} groups completed · {groups.filter((group) => group.status === "failed").length} failed</p>
+      <ol>{groups.map((group, index) => <li key={index}>
+        <strong>{verificationStatuses[group.status] || "Not recorded"}</strong> · {recordedCount(group.leadsSelected)} {group.leadsSelected === 1 ? "lead" : "leads"} selected · up to {recordedCount(group.maxToolCalls)} web actions
+      </li>)}</ol>
+    </section>}
     {reuse && <section aria-label="Research reuse">
       <h4>Research reuse</h4>
       <p>{recordedCount(reuse.skippedLeads)} repeated leads skipped before verification · {recordedCount(reuse.knownResources)} previously checked pages and {recordedCount(reuse.knownQueries)} earlier queries available to this run.</p>
@@ -114,6 +123,84 @@ export function RunSearchCoverage({ coverage }) {
     {limitations.length > 0 && <><h4>Remaining gaps and limits</h4><ul>{limitations.map((note, index) => <li key={`${index}-${note}`}>{note}</li>)}</ul></>}
     <p className="admin-help">Both discovery passes and source verification share the run’s tool allowance. Completed searches do not establish complete coverage of the open web.</p>
   </details>;
+}
+
+export function MonitorUsageHistory({ history }) {
+  const [period, setPeriod] = useState(7);
+  if (!history?.days?.length) return <section className="monitor-usage" aria-label="API usage history">
+    <h3>API usage history</h3>
+    <p className="workspace-muted">Usage history is unavailable.</p>
+  </section>;
+
+  const days = history.days.slice(-period).reverse();
+  const totals = { runs: 0, failedRuns: 0, unpricedRuns: 0, candidatesCreated: 0, knownEstimatedUsd: null };
+  for (const day of days) {
+    totals.runs += day.runs;
+    totals.failedRuns += day.failedRuns;
+    totals.unpricedRuns += day.unpricedRuns;
+    totals.candidatesCreated += day.candidatesCreated;
+    if (day.knownEstimatedUsd != null) {
+      totals.knownEstimatedUsd = (totals.knownEstimatedUsd ?? 0) + day.knownEstimatedUsd;
+    }
+  }
+
+  return <section className="monitor-usage" aria-label="API usage history">
+    <div className="monitor-usage-header">
+      <h3>API usage history</h3>
+      <label>Usage period
+        <select value={period} onChange={(event) => setPeriod(Number(event.target.value))}>
+          <option value={7}>Last 7 days</option>
+          <option value={30}>Last 30 days</option>
+        </select>
+      </label>
+    </div>
+    <div className="workspace-stats">
+      {[["Recorded API spend", usd(totals.knownEstimatedUsd)],
+        ["Runs", usageCount(totals.runs)],
+        ["Failed runs", usageCount(totals.failedRuns)],
+        ["Drafts added", usageCount(totals.candidatesCreated)]].map(([label, value]) =>
+        <div className="workspace-card workspace-stat" key={label}><p>{label}</p><strong>{value}</strong></div>)}
+    </div>
+    <p className="admin-help">OpenAI search and verification estimates in USD. Totals include all priced stages. Provider billing may differ.</p>
+    {totals.unpricedRuns > 0 && <p className="workspace-muted">{usageCount(totals.unpricedRuns)} {totals.unpricedRuns === 1 ? "run has" : "runs have"} incomplete or unavailable cost estimates.</p>}
+    {totals.runs === 0 ? <p className="workspace-muted">No runs were recorded in this period.</p> :
+      <div className="monitor-usage-table" role="region" aria-label="Daily API usage in UTC" tabIndex={0}>
+        <table aria-label="Daily API usage in UTC">
+          <thead><tr>
+            <th scope="col">Date (UTC)</th>
+            <th scope="col">Estimated spend</th>
+            <th scope="col">Runs</th>
+            <th scope="col">Failed</th>
+            <th scope="col">Incomplete estimates</th>
+            <th scope="col">Input tokens</th>
+            <th scope="col">Output tokens</th>
+            <th scope="col">Recorded billable searches</th>
+            <th scope="col">Drafts added</th>
+          </tr></thead>
+          <tbody>{days.map((day) => <tr key={day.dateUTC}>
+            <th scope="row"><time dateTime={day.dateUTC}>{day.dateUTC}</time></th>
+            <td>{day.runs > 0 && day.knownEstimatedUsd == null ? "Unavailable" : usd(day.knownEstimatedUsd)}
+              {day.unpricedRuns > 0 && day.knownEstimatedUsd != null && <small>Partial</small>}
+            </td>
+            <td>{usageCount(day.runs)}</td>
+            <td>{usageCount(day.failedRuns)}</td>
+            <td>{usageCount(day.unpricedRuns)}</td>
+            <td>{usageCount(day.inputTokens)}</td>
+            <td>{usageCount(day.outputTokens)}</td>
+            <td>{usageCount(day.billableSearchCalls)}</td>
+            <td>{usageCount(day.candidatesCreated)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+    }
+  </section>;
+}
+
+export function MonitorRunSpend({ entry }) {
+  const cost = entry.knownEstimatedUsd ?? entry.estimatedUsd;
+  if (cost == null) return <span>Estimate unavailable</span>;
+  const partial = entry.estimatedUsd == null || ["running", "interrupted"].includes(entry.status);
+  return <span>{usd(cost)}{partial ? " recorded (partial estimate)" : ""}</span>;
 }
 
 export function AIMonitorSettings({ client, onRunComplete }) {
@@ -206,12 +293,13 @@ export function AIMonitorSettings({ client, onRunComplete }) {
           <p className="admin-help">OpenAI API key: {status.keyConfigured ? "configured on the server" : "not configured"}. Discovery: {status.discoveryModel}. Verification: {status.verificationModel}.</p>
           <div className="workspace-stats" aria-label="UTC daily discovery usage">
             {[["Runs today (UTC)", `${status.usageToday?.runs ?? 0} / ${status.runsPerDay}`],
-              ["Estimated spend", usd(status.usageToday?.estimatedUsd)],
+              ["Recorded spend today", usd(status.usageToday?.knownEstimatedUsd ?? status.usageToday?.estimatedUsd)],
               ["Per approved incident", usd(status.usageToday?.estimatedUsdPerApproved)],
               ["Next search", readableDate(status.nextRunAt)]].map(([label, value]) => <div className="workspace-card workspace-stat" key={label}><p>{label}</p><strong>{value}</strong></div>)}
           </div>
           {status.usageToday?.warning && <p className="inline-error" role="alert">Estimated discovery spend reached the daily warning threshold of {usd(status.dailyWarningUsd)}.</p>}
-          {status.usageToday?.unpricedRuns > 0 && <p className="workspace-muted">{status.usageToday.unpricedRuns} runs without an estimate are excluded from totals.</p>}
+          {status.usageToday?.unpricedRuns > 0 && <p className="workspace-muted">Today’s spend includes all priced stages. Estimates are incomplete for some runs.</p>}
+          <MonitorUsageHistory history={status.usageHistory} />
           <DailySearchCoverage coverage={status.coverageToday} />
           <AutomaticReportingWindow window={status.automaticWindow} />
           <form onSubmit={save}>
@@ -262,7 +350,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
           {!status.runs?.length ? <p>No AI searches have been run.</p> : <ul className="monitor-runs">
             {status.runs.map((entry) => <li key={entry.id}>
               <strong>{entry.status}</strong> · {readableDate(entry.startedAt)}
-              <p>{entry.candidatesCreated ?? 0} drafts added · {entry.skippedLeads ?? 0} screened out before verification · {entry.webSearchCalls ?? 0} web tool items · {entry.billableSearchCalls == null ? "billable searches unavailable" : `${entry.billableSearchCalls} billable searches`} · {entry.inputTokens ?? 0} input / {entry.outputTokens ?? 0} output tokens · {usd(entry.estimatedUsd)}</p>
+              <p>{entry.candidatesCreated ?? 0} drafts added · {entry.skippedLeads ?? 0} screened out before verification · {entry.webSearchCalls ?? 0} web tool items · {entry.billableSearchCalls == null ? "billable searches unavailable" : `${entry.billableSearchCalls} billable searches`} · {entry.inputTokens ?? 0} input / {entry.outputTokens ?? 0} output tokens · <MonitorRunSpend entry={entry} /></p>
               {entry.error && <p className="inline-error">{entry.error}</p>}
               <RunSearchCoverage coverage={entry.coverage} />
             </li>)}

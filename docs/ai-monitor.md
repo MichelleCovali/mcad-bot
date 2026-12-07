@@ -180,11 +180,22 @@ container; see [CI](ci.md).
 
 ## Usage and verification
 
-Each run uses at most three Responses API requests. One third of the web-tool allowance
-is split between primary and complementary discovery, and the remainder goes to
-verification (default 5 + 5 + 20). With fewer than six allowed tool calls the second pass
-is budget-skipped and the run is visibly partial. Empty first-pass results still trigger
-the second pass. Output limits are 4,500 tokens per discovery and 9,000–18,000 for verification.
+Each run can start up to five Responses jobs. One third of its web-tool allowance
+goes to primary and complementary discovery, and the rest to verification (default
+10 + 10 + 40). With fewer than six allowed tool calls the second pass is budget-skipped
+and the run is visibly partial. Empty first-pass results still trigger the second
+pass. Output limits are 4,500 tokens per discovery and 9,000–18,000 across all
+verification groups. A single completed group can use unused actions for a focused
+location lookup. When multiple groups are active, verifying their incident evidence
+takes priority over a separate map lookup.
+Verification groups contain at most two leads. The worker starts them in the background,
+checks their status, and saves validated drafts and usage as each group completes.
+It waits up to eight minutes, bounded by the run lease. A stalled group remains
+eligible for a later run while other completed groups keep their results. Unattempted
+leads move ahead of retrying leads. The queue retains up to 60 entries; a full queue is
+reported in the audit and prevents advancing the checkpoint if leads would be lost.
+The next run can retry unfinished leads after a worker restart. It starts a new
+provider request for that work. The monitor records partial provider usage when returned.
 Run history stores provider-reported input/output tokens, observed web-tool calls,
 billable search counts, stage-level usage and rate snapshots, candidate counts,
 timestamps and sanitized errors. Billable search counts prefer provider
@@ -199,6 +210,13 @@ If a request fails without returning usage, the full-run estimate stays unavaila
 Some interrupted requests can incur
 cost without a returned usage report. These controls limit work; they are not a hard
 dollar spending cap. Use the OpenAI project's Usage view for actual billing.
+
+Discovery → API usage history shows the last 7 or 30 UTC days, including the current
+day. It lists estimated USD spent, runs, failures, drafts, recorded input and output
+tokens, and recorded billable searches. Days are based on the run start. The daily
+warning uses the sum of all priced stages. Partial and unavailable estimates carry
+separate labels, and recent runs show the recorded portion when a full estimate is
+unavailable. The history includes existing run records where usage was recorded.
 
 The administrator sees UTC daily search checks and each run's actual window, requested
 scope, returned queries, pass status, deferred verification and remaining limitations.

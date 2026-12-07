@@ -317,6 +317,60 @@ body:has(.workspace), body:has(.workspace-loading) {
   cursor: pointer;
   font-weight: 700;
 }
+.monitor-usage {
+  margin-block: 22px;
+}
+.monitor-usage-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: end;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.monitor-usage-header h3 {
+  margin: 0;
+  align-self: center;
+}
+.monitor-usage-table {
+  max-height: 23rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.monitor-usage-table:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+.monitor-usage-table table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.monitor-usage-table :is(th, td) {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  vertical-align: middle;
+}
+.monitor-usage-table th:first-child {
+  text-align: left;
+  white-space: nowrap;
+}
+.monitor-usage-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--field-bg);
+}
+.monitor-usage-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+.monitor-usage-table small {
+  display: block;
+  color: var(--muted);
+}
 .workspace .incident-form > .secondary-action {
   margin-bottom: 12px;
 }
