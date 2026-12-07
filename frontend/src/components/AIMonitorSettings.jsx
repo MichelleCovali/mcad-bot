@@ -35,7 +35,7 @@ const passStatuses = {
   reused: "Reused saved search; no new web discovery",
 };
 const verificationStatuses = {
-  pending: "Not started", running: "In progress", completed: "Completed",
+  pending: "Not started", running: "In progress", completed: "Completed", partial: "Partial results saved",
   not_needed: "No candidates required verification", failed: "Failed",
 };
 
@@ -96,6 +96,7 @@ export function RunSearchCoverage({ coverage }) {
   const completed = new Set(passes.filter((pass) => pass?.status === "completed").map((pass) => pass.name));
   const completedCount = ["primary", "gap_check"].filter((name) => completed.has(name)).length;
   const verification = coverage.verification || {};
+  const groups = Array.isArray(verification.batches) ? verification.batches : [];
   const reuse = coverage.resourceReuse;
   const limitations = recordedText(coverage.limitations);
   return <details className="workspace-card workspace-disclosure">
@@ -107,6 +108,13 @@ export function RunSearchCoverage({ coverage }) {
       <SearchQueries queries={pass.queries} />
     </section>)}
     <p>Verification: {recordedCount(verification.leadsSelected)} leads selected · {recordedCount(verification.leadsDeferred)} deferred · {recordedCount(verification.recheckedReports)} existing drafts rechecked · {recordedCount(verification.updatedReports)} drafts updated.</p>
+    {groups.length > 0 && <section aria-label="Verification groups">
+      <h4>Verification groups</h4>
+      <p>{groups.filter((group) => group.status === "completed").length} of {groups.length} groups completed · {groups.filter((group) => group.status === "failed").length} failed</p>
+      <ol>{groups.map((group, index) => <li key={index}>
+        <strong>{verificationStatuses[group.status] || "Not recorded"}</strong> · {recordedCount(group.leadsSelected)} {group.leadsSelected === 1 ? "lead" : "leads"} selected · up to {recordedCount(group.maxToolCalls)} web actions
+      </li>)}</ol>
+    </section>}
     {reuse && <section aria-label="Research reuse">
       <h4>Research reuse</h4>
       <p>{recordedCount(reuse.skippedLeads)} repeated leads skipped before verification · {recordedCount(reuse.knownResources)} previously checked pages and {recordedCount(reuse.knownQueries)} earlier queries available to this run.</p>

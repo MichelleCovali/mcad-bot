@@ -131,9 +131,28 @@ test("completed searches expose their queries while preserving the shared allowa
   }));
   assert.match(html, /2 of 2 discovery passes completed/);
   assert.match(html, /No candidates required verification/);
+  assert.doesNotMatch(html, /Verification groups/);
   assert.match(html, /interferencia GPS buques/);
   assert.match(html, /share the run’s tool allowance/);
   assert.match(html, /do not establish complete coverage of the open web/);
+});
+
+test("partial verification exposes completed and failed groups while keeping provider errors out of the group list", () => {
+  const html = renderToStaticMarkup(createElement(RunSearchCoverage, {
+    coverage: { passes: [], verification: {
+      status: "partial", leadsSelected: 3, leadsDeferred: 1, recheckedReports: 0, updatedReports: 0,
+      batches: [
+        { leadsSelected: 2, maxToolCalls: 9, status: "completed" },
+        { leadsSelected: 1, maxToolCalls: 5, status: "failed", error: "Timeout for response resp_group_test" },
+      ],
+    } },
+  }));
+  assert.match(html, /source verification: Partial results saved/);
+  assert.match(html, /Verification groups/);
+  assert.match(html, /1 of 2 groups completed · 1 failed/);
+  assert.match(html, /Completed<\/strong> · 2 leads selected · up to 9 web actions/);
+  assert.match(html, /Failed<\/strong> · 1 lead selected · up to 5 web actions/);
+  assert.doesNotMatch(html, /resp_group_test/);
 });
 
 test("legacy runs and absent coverage counts are unknown rather than successful zero-incident checks", () => {
