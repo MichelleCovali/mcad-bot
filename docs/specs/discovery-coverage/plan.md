@@ -48,6 +48,14 @@ Render the 7-day and 30-day usage views in Discovery and show cost from recorded
 on incomplete runs. Verify date boundaries, legacy and partial usage, admin-only access,
 and the local frontend. Prepare the change for review without activating a new search.
 
+Verification reliability: reproduce a stalled group alongside a successful group.
+Split the allotted verification actions into small groups and preserve outcomes and
+cost for each. Let the provider run long checks in the background with bounded
+status polling. Persist completed work and retain unresolved leads for a later run.
+Use source and event chronology to deduplicate rewritten discovery leads and remove
+consumed work without depending on the exact output title. Verify the budget, pause,
+usage, deferred queue, matching and subscriber-alert gates with isolated fixtures.
+
 Live analysis: run the normal verifier with a single seeded public URL and no supplied
 incident fields. Measure what enters the review queue and inspect the provider trace.
 If a returned citation is absent from the trace, require the verifier to open its exact

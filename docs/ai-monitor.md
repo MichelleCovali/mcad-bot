@@ -180,11 +180,22 @@ container; see [CI](ci.md).
 
 ## Usage and verification
 
-Each run uses at most three Responses API requests. One third of the web-tool allowance
-is split between primary and complementary discovery, and the remainder goes to
-verification (default 5 + 5 + 20). With fewer than six allowed tool calls the second pass
-is budget-skipped and the run is visibly partial. Empty first-pass results still trigger
-the second pass. Output limits are 4,500 tokens per discovery and 9,000–18,000 for verification.
+Each run can start up to five Responses jobs. One third of its web-tool allowance
+goes to primary and complementary discovery, and the rest to verification (default
+10 + 10 + 40). With fewer than six allowed tool calls the second pass is budget-skipped
+and the run is visibly partial. Empty first-pass results still trigger the second
+pass. Output limits are 4,500 tokens per discovery and 9,000–18,000 across all
+verification groups. A single completed group can use unused actions for a focused
+location lookup. When multiple groups are active, verifying their incident evidence
+takes priority over a separate map lookup.
+Verification groups contain at most two leads. The worker starts them in the background,
+checks their status, and saves validated drafts and usage as each group completes.
+It waits up to eight minutes, bounded by the run lease. A stalled group remains
+eligible for a later run while other completed groups keep their results. Unattempted
+leads move ahead of retrying leads. The queue retains up to 60 entries; a full queue is
+reported in the audit and prevents advancing the checkpoint if leads would be lost.
+The next run can retry unfinished leads after a worker restart. It starts a new
+provider request for that work. The monitor records partial provider usage when returned.
 Run history stores provider-reported input/output tokens, observed web-tool calls,
 billable search counts, stage-level usage and rate snapshots, candidate counts,
 timestamps and sanitized errors. Billable search counts prefer provider
