@@ -139,3 +139,21 @@ events. No report met the two-independent-origin publication requirement. A sing
 multi-day run recovered one of the three preselected cases at discovery and timed
 out during verification. The subsequent day-only diagnostic retrieved Rotterdam and
 exposed a separate citation-validation failure.
+
+## 7 December 2026, timeout isolation
+
+The local integration check used synthetic provider jobs and two test subscribers.
+One group stalled, another saved its draft before the first group's deadline, and
+the stalled leads remained queued. A transient status read reused the same response
+ID. The successful group's estimated usage remained visible after timeout. A
+one-origin result produced no subscriber deliveries, and a two-origin result
+queued both fixture subscribers. Pausing prevented further research and retained
+unfinished leads.
+
+The worker also replayed the captured 1 December discovery and verification
+responses through a simulated background status read against a fresh copy of the
+440-incident workbook. It saved the HEB Construction allegation for review and
+retained one lead for later verification. The archive stayed at 440 incidents and
+subscriber deliveries stayed at zero. This exercises the response and persistence
+path with real captured tool output. Provider background execution and live discovery
+recall still need an independent bounded run.
