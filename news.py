@@ -1,3 +1,5 @@
+from io import BytesIO
+
 import requests
 import feedparser
 
@@ -5,7 +7,11 @@ import feedparser
 FEED_URL = "https://" + "www.bleepingcomputer.com" + "/feed/"
 
 
-def fetch_articles():
+class FeedUnavailable(Exception):
+    """The feed could not be read reliably on this attempt."""
+
+
+def read_articles():
     """Read the latest articles from BleepingComputer."""
     try:
         response = requests.get(
@@ -15,15 +21,12 @@ def fetch_articles():
         )
         response.raise_for_status()
 
-    except requests.RequestException:
-        print("Could not retrieve the news feed.")
-        return []
+    except requests.RequestException as error:
+        raise FeedUnavailable("Could not retrieve the news feed.") from error
 
-    feed = feedparser.parse(response.content)
-
-    if not feed.entries:
-        print("The feed returned no articles.")
-        return []
+    feed = feedparser.parse(BytesIO(response.content))
+    if feed.bozo or not feed.get("version", "").startswith(("rss", "atom")):
+        raise FeedUnavailable("Could not read the news feed.")
 
     return [
         {
@@ -34,6 +37,15 @@ def fetch_articles():
         for entry in feed.entries
         if entry.get("link")
     ]
+
+
+def fetch_articles():
+    """Keep the standalone scripts' list-returning interface."""
+    try:
+        return read_articles()
+    except FeedUnavailable as error:
+        print(str(error))
+        return []
 
 
 if __name__ == "__main__":
