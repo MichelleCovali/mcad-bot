@@ -83,3 +83,26 @@ assert not health["feed"]["enabled"]
 3. **Verified.** Eligible possible updates and duplicates can alert the configured private review chat. Subscriber alerts for those reports are blocked at enqueue and rechecked before delivery. New-report routing still follows the configured review chat or existing subscriber path.
 4. **Verified.** SQLite and PostgreSQL tests upgrade both legacy histories and repeat the migration. Main account and learning rows and feature relationship and revision rows survive. Versions 9 and 10 identify the integrated relationship and revision steps. The combined backend run passed 141 tests with four opt-in private-workbook checks skipped.
 5. **Blocked.** The production container build could not reach the local Docker daemon. The [container smoke commands](#local-production-container-smoke-test) remain applicable once a daemon is available.
+
+### Direct edit history verification
+
+- [x] Upgrade historical revisions and verify preservation and repeat migration.
+- [x] Verify missing/stale versions, authenticated attribution and development history.
+- [x] Exercise the editor, conflict recovery and history, then run backend and frontend checks.
+
+Verified December 15, 2026. The isolated backend suite, including a disposable
+UTF-8 PostgreSQL database and simultaneous direct edits, passed 419 tests and
+23 subtests. Four private-workbook cases were skipped; synthetic workbook import
+and revision tests passed. Eight pre-existing dependency warnings remain.
+Frontend checks passed 53 tests, the production build and four Sites checks.
+
+Browser walkthrough: open Administration → Published incidents in two tabs and
+select the same incident. Save a sourced correction in the first. Submit a
+different draft in the second and choose Compare with latest version. The first
+correction appears beside the retained draft; confirmation is cleared. Confirm
+and save, then expand the newest history entry to see both values, time and editor.
+Verified in Chrome at desktop and 390px mobile widths, including keyboard
+activation and mobile overflow. Historical entries without authors show
+“Editor not recorded.” Revised workbook imports also create attributed entries.
+
+- [x] Verified in Chrome with 1,000 synthetic incidents at 390px width: pagination, accent-insensitive multi-term search, empty results, keyboard selection and cancelling or confirming a draft switch. All 53 frontend tests, four Sites checks and the production build passed.

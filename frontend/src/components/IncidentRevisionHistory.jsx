@@ -6,7 +6,10 @@ const labels = Object.fromEntries(UPDATE_TEXT_FIELDS);
 
 function displayValue(value) {
   if (value === null || value === undefined || value === "") return "Not recorded";
-  return typeof value === "object" ? JSON.stringify(value) : String(value);
+  if (Array.isArray(value)) return value.length ? value.map(displayValue).join("\n\n") : "None";
+  if (typeof value === "object") return Object.entries(value)
+    .map(([label, item]) => `${labels[label] ?? label}: ${displayValue(item)}`).join("\n");
+  return String(value);
 }
 
 export function IncidentRevisionHistory({ client, incidentId }) {
@@ -44,7 +47,8 @@ export function IncidentRevisionHistory({ client, incidentId }) {
           <details>
             <summary>
               <time dateTime={revision.createdAt}>{new Date(revision.createdAt).toLocaleString()}</time>
-              {" · "}{revision.reason}
+              {" · "}{revision.actor || "Editor not recorded"}
+              <span className="revision-reason">{revision.reason}</span>
             </summary>
             {revision.changes.map(({ field, before, after }) => (
               <div key={field}>

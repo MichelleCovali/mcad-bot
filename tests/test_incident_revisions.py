@@ -518,3 +518,20 @@ def test_update_api_uses_review_version_and_prevents_repeat_application(tmp_path
             ) == 0
     finally:
         engine.dispose()
+
+def test_v13_retains_old_history_and_supports_direct_edits(monkeypatch):
+    from sqlalchemy import text
+    engine = create_engine("sqlite:///:memory:")
+    with monkeypatch.context() as patch:
+        patch.setattr(migrations, "MIGRATIONS", migrations.MIGRATIONS[:12])
+        migrations.migrate(engine)
+    with engine.begin() as conn:
+        conn.execute(text("""INSERT INTO incident_revisions
+            (id,incident_id,candidate_id,reason,before_snapshot,after_snapshot,evidence,created_at)
+            VALUES ('r','i','c','Recorded earlier','{}','{}','{}','2026-01-01')"""))
+    migrations.migrate(engine)
+    migrations.migrate(engine)
+    with Session(engine) as session:
+        old = session.get(IncidentRevision, "r")
+        assert (old.reason, old.candidate_id, old.actor) == ("Recorded earlier", "c", None)
+    engine.dispose()

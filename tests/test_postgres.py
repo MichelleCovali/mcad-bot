@@ -263,3 +263,27 @@ def test_postgres_upgrade_from_existing_branch_history(postgres_database, histor
 
     engine, _ = postgres_database
     check_history_upgrade(engine, history)
+
+
+def test_simultaneous_direct_edits_save_once(postgres_database):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from mcad.models import IncidentRevision
+
+    engine, factory = postgres_database
+    migrate(engine)
+    app = create_app(Settings(enable_workers=False, admin_api_token="test-only"), engine)
+    with factory.begin() as session:
+        incident, _ = upsert_incident(session, {"title": "Synthetic record", "status": "pending"})
+        path, version = f"/api/incidents/{incident.id}", incident.updated_at.isoformat()
+    start = Barrier(2, timeout=5)
+
+    def save(title):
+        with TestClient(app) as client:
+            start.wait()
+            return client.patch(path, headers={"Authorization": "Bearer test-only"},
+                                json={"reviewVersion": version, "title": title}).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(save, ["First correction", "Second correction"])) == [200, 409]
+    assert count(factory, IncidentRevision) == 1

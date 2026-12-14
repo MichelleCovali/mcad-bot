@@ -443,7 +443,7 @@ def _save_report(report, report_path):
         path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def import_workbook(path, session_factory=None, report_path=None):
+def import_workbook(path, session_factory=None, report_path=None, *, actor="Workbook import (CLI)"):
     """Import atomically, suppress historical alerts, and skip a previously imported SHA."""
     from sqlalchemy import select
     from .db import get_session_factory
@@ -464,7 +464,7 @@ def import_workbook(path, session_factory=None, report_path=None):
                 session.flush()
                 created_count = 0
                 for record in parsed.records:
-                    _, created = upsert_incident(session, record.payload, external_id=record.external_id, notify=False, import_batch_id=batch.id, source_row=record.source_row)
+                    _, created = upsert_incident(session, record.payload, external_id=record.external_id, notify=False, import_batch_id=batch.id, source_row=record.source_row, import_actor=actor)
                     created_count += int(created)
                 for row in parsed.quarantined:
                     session.add(ImportRow(import_batch_id=batch.id, source_row=row["source_row"], incident_id=None, raw_fields=row["raw_fields"]))

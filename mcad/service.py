@@ -266,7 +266,7 @@ class ReviewConflict(ValueError):
 
 def apply_reviewed_incident_update(
     session, candidate_id, incident_id, payload, reason,
-    expected_updated_at, *, independent_sources_confirmed=False,
+    expected_updated_at, *, independent_sources_confirmed=False, actor=None,
 ):
     """Apply an explicit reviewed patch within the caller's transaction."""
     if (
@@ -400,6 +400,7 @@ def apply_reviewed_incident_update(
         incident_id=incident.id,
         candidate_id=candidate.id,
         reason=reason.strip(),
+        actor=actor,
         before_snapshot=before,
         after_snapshot=after,
         evidence=evidence,
@@ -408,12 +409,21 @@ def apply_reviewed_incident_update(
     session.flush()
     return incident
 
+def record_direct_revision(session, incident, before, actor, reason):
+    after = incident_dict(incident, details=True)
+    if all(before.get(key) == value for key, value in after.items() if key != "updatedAt"):
+        return False
+    session.add(IncidentRevision(incident_id=incident.id, actor=actor, reason=reason,
+        before_snapshot=before, after_snapshot=after, evidence={}))
+    return True
+
+
 class IncidentAlreadyExists(ValueError):
     """A purported new incident shares the identity of an existing record."""
 
 
 def upsert_incident(session, payload, external_id=None, notify=False, import_batch_id=None, source_row=None,
-                    reviewed_candidate_id=None, *, require_new=False):
+                    reviewed_candidate_id=None, *, require_new=False, import_actor="Workbook import (CLI)"):
     """Return (incident, created), without committing. Historical imports use notify=False.
 
     External IDs identify separate source records even when they share an article URL.
@@ -439,6 +449,7 @@ def upsert_incident(session, payload, external_id=None, notify=False, import_bat
     created = incident is None
     if require_new and not created:
         raise IncidentAlreadyExists("A record already uses this source or identifier. Select it as the incident to update.")
+    before = incident_dict(incident, details=True) if not created and import_batch_id else None
     values = normalize_payload(incoming, existing=incident)
     if created:
         incident = Incident(title=values["title"], notification_suppressed=not notify)
@@ -458,6 +469,10 @@ def upsert_incident(session, payload, external_id=None, notify=False, import_bat
     if notify and not was_published and incident.status == "published":
         create_publication_event(session, incident, reviewed_candidate_id=reviewed_candidate_id)
     session.flush()
+    if before is not None:
+        session.expire(incident, ["provenance"])
+        if record_direct_revision(session, incident, before, import_actor, "Revised workbook import"):
+            incident.updated_at = utcnow()
     return incident, created
 
 def merge_incident_sources(incident, new_sources):
@@ -586,10 +601,19 @@ def revision_dict(revision):
         })
     old_urls = {source["url"] for source in before.get("sources", [])}
     old_urls.add(before.get("sourceUrl"))
+    previous_updates = (before.get("rawFields") or {}).get("_incidentUpdates") or []
+    for entry in (after.get("rawFields") or {}).get("_incidentUpdates") or []:
+        if isinstance(entry, dict) and entry not in previous_updates and not entry.get("reviewedFields"):
+            changes.append({"field": "Approved development", "before": None, "after": entry.get("summary")})
+    if revision.candidate_id is None:
+        for field in ("rawFields", "sources", "provenance"):
+            if before.get(field) != after.get(field):
+                changes.append({"field": field, "before": before.get(field), "after": after.get(field)})
     return {
         "id": revision.id,
         "createdAt": iso(revision.created_at),
         "reason": revision.reason,
+        "actor": revision.actor,
         "changes": changes,
         "addedSources": [source["url"] for source in after.get("sources", []) if source["url"] not in old_urls],
     }

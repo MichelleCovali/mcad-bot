@@ -279,7 +279,9 @@ def record_review_callback(session, callback, settings):
     payload = {"updateIncidentId": target} if target else {}
     try:
         with session.begin_nested():
-            approve_candidate(session, candidate.id, payload, via_telegram=True)
+            reviewer = _telegram_id((callback.get("from") or {}).get("id"), positive=True)
+            approve_candidate(session, candidate.id, payload, via_telegram=True,
+                              actor=f"Telegram reviewer {reviewer}" if reviewer else "Telegram reviewer")
     except HTTPException as error:
         return CallbackAnswer(query_id, str(error.detail))
     except ValueError:

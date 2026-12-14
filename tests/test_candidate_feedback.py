@@ -179,6 +179,11 @@ class CandidateFeedback(unittest.TestCase):
         self.assertEqual(len(published["updates"]), 1)
         self.assertEqual(published["updates"][0]["summary"], "Confirmed terminal restored")
         self.assertEqual(published["updates"][0]["reportedAt"], "2025-07-02")
+        history = self.client.get(f"/api/admin/incidents/{incident_id}/revisions", headers=self.headers).json()["items"]
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["actor"], "Shared administrator token")
+        self.assertIn({"field": "Approved development", "before": None, "after": "Confirmed terminal restored"},
+                      history[0]["changes"])
         self.assertEqual(self.count(Incident), 1)
         self.assertEqual(self.count(OutboxEvent), 1)
 
@@ -188,7 +193,7 @@ class CandidateFeedback(unittest.TestCase):
         self.assertEqual(self.client.post("/api/incidents", json=payload, headers=self.headers).status_code, 422)
         draft = self.client.post("/api/incidents", json={**payload, "status": "pending"}, headers=self.headers)
         self.assertEqual(draft.status_code, 201)
-        self.assertEqual(self.client.patch(f"/api/incidents/{draft.json()['id']}", json={"status": "published",
+        self.assertEqual(self.client.patch(f"/api/incidents/{draft.json()['id']}", json={"status": "published", "reviewVersion": draft.json()["reviewVersion"],
             "independentSourcesConfirmed": True}, headers=self.headers).status_code, 422)
         self.assertEqual(self.count(OutboxEvent), 0)
 
@@ -198,24 +203,26 @@ class CandidateFeedback(unittest.TestCase):
                 "summary": "Original description", "sourceUrl": "https://authority.example/original"}, notify=False)
             identifier = incident.id
         path = f"/api/incidents/{identifier}"
+        def patch_current(values):
+            version = self.client.get(path).json()["reviewVersion"]
+            return self.client.patch(path, json={**values, "reviewVersion": version}, headers=self.headers)
         # Existing historical data is retained, but a new factual assertion must
         # not bypass corroboration by omitting source fields from PATCH.
-        blocked = self.client.patch(path, json={"summary": "Claimed restoration",
-            "independentSourcesConfirmed": True}, headers=self.headers)
+        blocked = patch_current({"summary": "Claimed restoration",
+            "independentSourcesConfirmed": True})
         self.assertEqual(blocked.status_code, 422)
         self.assertEqual(self.client.get(path).json()["summary"], "Original description")
-        self.assertEqual(self.client.patch(path, json={"summary": "Original description"},
-            headers=self.headers).status_code, 200)
+        self.assertEqual(patch_current({"summary": "Original description"}).status_code, 200)
 
         checked = {"summary": "Confirmed restoration", "referenceUrls": [
                        "https://authority.example/original", "https://press.example/recovery"],
                    "independentSourcesConfirmed": True}
-        self.assertEqual(self.client.patch(path, json=checked, headers=self.headers).status_code, 200)
-        unchecked = self.client.patch(path, json={"impact": "Operations restored"}, headers=self.headers)
+        self.assertEqual(patch_current(checked).status_code, 200)
+        unchecked = patch_current({"impact": "Operations restored"})
         self.assertEqual(unchecked.status_code, 422)
         # A checked follow-up can reuse both stored citations.
-        accepted = self.client.patch(path, json={"impact": "Operations restored",
-            "independentSourcesConfirmed": True}, headers=self.headers)
+        accepted = patch_current({"impact": "Operations restored",
+            "independentSourcesConfirmed": True})
         self.assertEqual(accepted.status_code, 200)
         self.assertEqual(accepted.json()["impact"], "Operations restored")
         self.assertEqual(self.count(OutboxEvent), 0)
@@ -251,6 +258,7 @@ class CandidateFeedback(unittest.TestCase):
                 notify=False)
             identifier = incident.id
         response = self.client.patch(f"/api/incidents/{identifier}", json={
+            "reviewVersion": self.client.get(f"/api/incidents/{identifier}").json()["reviewVersion"],
             "referenceUrls": ["https://press.example/corroboration"], "independentSourcesConfirmed": True},
             headers=self.headers)
         self.assertEqual(response.status_code, 200)

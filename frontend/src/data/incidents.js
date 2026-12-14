@@ -358,6 +358,7 @@ function adminMethods(request) {
     },
     incident: (id, { signal } = {}) =>
       request(`/incidents/${encodeURIComponent(id)}`, { signal }),
+    saveIncident: (id, body) => request(`/incidents/${encodeURIComponent(id)}`, { method: "PATCH", body }),
     revisions: (incidentId, { signal } = {}) =>
       request(`/admin/incidents/${encodeURIComponent(incidentId)}/revisions`, { signal }),
     applyUpdate: (candidateId, update) =>

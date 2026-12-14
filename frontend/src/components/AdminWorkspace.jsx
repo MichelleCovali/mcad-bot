@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { createWorkspaceClient } from "../data/incidents.js";
+import { PublishedIncidentEditor } from "./PublishedIncidentEditor.jsx";
 import { AdminPanel } from "./AdminPanel.jsx";
 import { AIMonitorSettings } from "./AIMonitorSettings.jsx";
 import { TelegramSettings } from "./TelegramSettings.jsx";
@@ -10,6 +11,7 @@ import "./admin-workspace.css";
 const sections = [
   ["overview", "Overview"],
   ["review", "Review queue"],
+  ["incidents", "Published incidents"],
   ["monitor", "Discovery"],
   ["learning", "Feedback & prompts"],
   ["team", "Team access"],
@@ -258,6 +260,7 @@ export function AdminWorkspace() {
       {error && <p className="inline-error" role="alert">{error}</p>}
       {selected[0] === "overview" && <Overview client={client} admin={admin} readSection={setSection} />}
       {selected[0] === "review" && <AdminPanel client={client} canCreate={admin} />}
+      {selected[0] === "incidents" && <PublishedIncidentEditor client={client} />}
       {selected[0] === "monitor" && <div className="workspace-stack"><AIMonitorSettings client={client} /><TelegramSettings client={client} /><WorkbookImport client={client} /></div>}
       {selected[0] === "learning" && <LearningPanel client={client} />}
       {selected[0] === "team" && <Team client={client} user={user} />}
