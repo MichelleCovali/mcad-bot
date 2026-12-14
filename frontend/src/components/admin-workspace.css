@@ -379,3 +379,15 @@ body:has(.workspace), body:has(.workspace-loading) {
     flex-direction: column;
   }
 }
+
+.incident-editor { overflow-wrap: anywhere; }
+.incident-editor fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.incident-editor label, .incident-editor details { display: block; margin-block: .8rem; }
+.incident-editor select, .incident-editor textarea { display: block; width: 100%; max-width: 100%; margin-top: .35rem; font: inherit; }
+.edit-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem; align-items: start; }
+.edit-comparison > * { padding: .8rem; background: #f4f7f8; border-radius: .4rem; }
+.edit-comparison label { margin: 0; }
+.edit-comparison p { white-space: pre-wrap; }
+.revision-reason { display: block; margin: .25rem 0 .45rem; }
+
+.revision-history p { white-space: pre-wrap; overflow-wrap: anywhere; }

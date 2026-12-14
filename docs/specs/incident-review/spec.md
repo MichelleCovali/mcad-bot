@@ -57,3 +57,11 @@ The first release supports changes to title, summary, affected systems, impact, 
 | IR-08 | Reject a duplicate | The existing `duplicate` reason and feedback appear on the resolved report. It leaves the pending queue and no public incident changes. Enter in the rejection form never triggers publication. |
 | IR-09 | Exercise asynchronous states | Loading differs from empty and failed requests. Failed writes retain recoverable input. Save success is distinguishable from refresh failure, and refresh can be retried separately. |
 | IR-10 | Review by keyboard and on a narrow screen | All decisions and the reload action are operable by keyboard. Focus is visible, labels and announcements are meaningful, and actions and comparisons fit without horizontal scrolling. |
+
+## Agreed extension — December 15, 2026
+
+Direct administrator edits require the version opened by the editor. A stale save
+retains the draft for comparison and explicit resubmission. Record each edit with
+its before/after values, timestamp and authenticated actor. Show the actual text
+of approved developments. Identify shared credentials by channel; leave unknown
+historical authors unattributed. Creating an incident cannot overwrite another.

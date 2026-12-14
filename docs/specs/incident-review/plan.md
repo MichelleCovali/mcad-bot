@@ -25,3 +25,8 @@ The [agreed specification](spec.md) defines the behavior. The [task checklist](t
 ## Compatibility and release checks
 
 The apply-update contract will require confirmation and enforce a narrower field set. Update the bundled client and server together, verify whether any additional callers use that route, and have an already-open older client prompt a reload if it receives the missing-confirmation response. Keep public incident responses, deep links, ordinary create and edit paths, workbook import, and notification behavior compatible. Use synthetic records, disabled workers, and fake external clients. Verify SQLite and disposable PostgreSQL plus the bundled frontend and container checks before considering the feature ready. Confirm the revision migration is present in the target environment before an authorized rollout.
+
+For direct edits, extend the existing revision table, preserve its historical
+rows, and make the candidate reference optional. Guard the edit and revision
+inside one transaction. Reuse the current history view and source confirmation
+in a published incident editor. Compare stale drafts before enabling a fresh save.
