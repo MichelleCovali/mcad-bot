@@ -190,7 +190,8 @@ class IncidentRevision(Base):
     incident_id: Mapped[str] = mapped_column(
         ForeignKey("incidents.id"), index=True
     )
-    candidate_id: Mapped[str] = mapped_column(
+    actor: Mapped[str | None] = mapped_column(Text)
+    candidate_id: Mapped[str | None] = mapped_column(
         ForeignKey("candidates.id"), unique=True
     )
     reason: Mapped[str] = mapped_column(Text)

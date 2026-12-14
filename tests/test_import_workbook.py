@@ -121,7 +121,7 @@ class ImportTransactions(unittest.TestCase):
 
     def test_revised_workbook_updates_existing_identity_and_retains_source_relations(self):
         from sqlalchemy import func, select
-        from mcad.models import ImportBatch, ImportRow, Incident, IncidentSource, OutboxEvent
+        from mcad.models import ImportBatch, ImportRow, Incident, IncidentRevision, IncidentSource, OutboxEvent
 
         def parsed(version):
             payload = {
@@ -135,7 +135,7 @@ class ImportTransactions(unittest.TestCase):
 
         with patch("mcad.import_workbook.parse_workbook", side_effect=[parsed(1), parsed(2)]):
             first = import_workbook("unused-test-path", self.factory)
-            second = import_workbook("unused-test-path", self.factory)
+            second = import_workbook("unused-test-path", self.factory, actor="importer@example.test")
         self.assertEqual(first["created_records"], 1)
         self.assertEqual(second["created_records"], 0)
         self.assertEqual(second["existing_records"], 1)
@@ -143,6 +143,10 @@ class ImportTransactions(unittest.TestCase):
             for model, count in [(Incident, 1), (IncidentSource, 1), (ImportBatch, 2), (ImportRow, 2), (OutboxEvent, 0)]:
                 self.assertEqual(session.scalar(select(func.count()).select_from(model)), count)
             incident = session.scalar(select(Incident))
+            revision = session.scalars(select(IncidentRevision)).one()
+            self.assertEqual(revision.actor, "importer@example.test")
+            self.assertEqual(revision.before_snapshot["description"], "Revision 1")
+            self.assertEqual(revision.after_snapshot["description"], "Revision 2")
             self.assertEqual(incident.description, "Revision 2")
             self.assertEqual(incident.sources[0].short_name, "Citation 2")
 

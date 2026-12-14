@@ -16,6 +16,8 @@ from .v0006_incident_revisions import upgrade as incident_revisions
 from .v0011_research_coverage import upgrade as research_coverage
 from .v0012_research_resources import upgrade as research_resources
 
+from .v0013_edit_history import upgrade as edit_history
+
 MIGRATIONS = [
     (1, initial_schema),
     (2, candidate_feedback),
@@ -29,6 +31,7 @@ MIGRATIONS = [
     (10, incident_revisions),
     (11, research_coverage),
     (12, research_resources),
+    (13, edit_history),
 ]
 
 def migrate(engine):

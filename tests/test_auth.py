@@ -199,3 +199,36 @@ def test_railway_edge_preserves_https_origin_through_http_upstream(accounts):
         result = client.post("/api/auth/login", headers=edge_headers, json=password)
         assert result.status_code == 200
         assert "__Host-mcad-session=" in result.headers["set-cookie"]
+
+
+def test_direct_edit_stale_sessions_and_attributed_history(accounts):
+    app, _factory = accounts
+    with client_for(app) as first, client_for(app) as second:
+        login_admin(first)
+        invite = new_invite(first, "editor@example.test", "admin")
+        assert accept(second, invite).status_code == 200
+        data = {"title": "Original record", "summary": "Original text",
+                "sourceUrl": "https://authority.example/report", "referenceUrls": ["https://press.example/report"],
+                "independentSourcesConfirmed": True}
+        created = first.post("/api/incidents", json=data).json()
+        path = f"/api/incidents/{created['id']}"
+        history = f"/api/admin/incidents/{created['id']}/revisions"
+        opened = second.get(path).json()
+        assert first.patch(path, json={"summary": "No version"}).status_code == 422
+        def edit(client, version, summary):
+            return client.patch(path, json={"reviewVersion": version, "summary": summary,
+                                            "independentSourcesConfirmed": True})
+        saved = edit(first, created["reviewVersion"], "First correction").json()
+        assert saved["reviewVersion"] != opened["reviewVersion"]
+        stale = edit(second, opened["reviewVersion"], "Second correction")
+        assert stale.status_code == 409 and stale.json()["code"] == "stale_target"
+        assert second.get(path).json()["summary"] == "First correction"
+        assert second.post("/api/incidents", json={**data, "title": "Overwrite"}).status_code == 409
+        assert len(first.get(history).json()["items"]) == 1
+        latest = edit(second, saved["reviewVersion"], "Second correction").json()
+        noop = edit(second, latest["reviewVersion"], "Second correction").json()
+        assert noop["reviewVersion"] == latest["reviewVersion"]
+        revisions = first.get(history).json()["items"]
+        assert [row["actor"] for row in revisions] == ["editor@example.test", "admin@example.test"]
+        assert revisions[0]["changes"] == [
+            {"field": "summary", "before": "First correction", "after": "Second correction"}]

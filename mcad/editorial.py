@@ -203,7 +203,10 @@ def create_manual_incident(session, payload):
     values = normalize_payload(values)
     if values.get("status", "published") == "published":
         _require_sources(_submitted_sources(values), confirmed)
-    return upsert_incident(session, values, notify=True)
+    try:
+        return upsert_incident(session, values, notify=True, require_new=True)
+    except IncidentAlreadyExists as error:
+        raise ReviewConflict("incident_exists", str(error)) from error
 
 
 def edit_manual_incident(session, incident, payload):
@@ -249,7 +252,7 @@ def _ai_review(candidate):
             "proposedFields": candidate.proposed_fields or {}}
 
 
-def _append_incident_update(session, candidate, target_id, values, sources, *, via_telegram):
+def _append_incident_update(session, candidate, target_id, values, sources, *, via_telegram, actor):
     incident = session.scalar(select(Incident).where(Incident.id == target_id).with_for_update())
     if not incident or incident.status != "published":
         raise HTTPException(422, "Choose an existing published incident for this update.")
@@ -282,6 +285,7 @@ def _append_incident_update(session, candidate, target_id, values, sources, *, v
     update_incident(session, incident, {"raw_fields": raw})
     session.add(IncidentRevision(
         incident_id=incident.id, candidate_id=candidate.id,
+        actor=actor,
         reason="Corroborated development approved in Telegram." if via_telegram
                else "Corroborated development approved in the review workspace.",
         before_snapshot=before,
@@ -291,7 +295,7 @@ def _append_incident_update(session, candidate, target_id, values, sources, *, v
     return incident
 
 
-def approve_candidate(session, candidate_id, payload, *, via_telegram=False):
+def approve_candidate(session, candidate_id, payload, *, via_telegram=False, actor=None):
     candidate = _load_candidate(session, candidate_id)
     if candidate.status == "approved" and candidate.incident_id:
         if candidate.relationship_type == "update" and not via_telegram and not payload.get("updateIncidentId"):
@@ -334,7 +338,7 @@ def approve_candidate(session, candidate_id, payload, *, via_telegram=False):
     _transition(session, candidate, "approved")
 
     if target_id:
-        incident = _append_incident_update(session, candidate, target_id, values, sources, via_telegram=via_telegram)
+        incident = _append_incident_update(session, candidate, target_id, values, sources, via_telegram=via_telegram, actor=actor)
         candidate.relationship_type = "update"
         candidate.related_incident_id = incident.id
     else:

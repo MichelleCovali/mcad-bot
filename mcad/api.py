@@ -21,7 +21,7 @@ from .config import Settings
 from .db import get_session_factory, make_engine
 from .editorial import approve_candidate, create_manual_incident, edit_manual_incident, reject_candidate
 from .models import Candidate, CandidateDelivery, Delivery, ImportBatch, Incident, IncidentRevision, Subscriber
-from .service import ReviewConflict, apply_reviewed_incident_update, candidate_dict, incident_dict, iso, revision_dict
+from .service import ReviewConflict, apply_reviewed_incident_update, candidate_dict, incident_dict, iso, record_direct_revision, revision_dict
 from .security import ProtectedRequestsMiddleware
 
 
@@ -69,6 +69,9 @@ def create_app(settings=None, engine=None):
         if principal is None:
             raise HTTPException(401, "Sign in to open the administration workspace.")
         return principal
+
+    def editor_identity(principal=Depends(require_reviewer)):
+        return principal.get("email") or "Shared administrator token"
 
     app.include_router(auth_router(factory, settings, require_admin))
 
@@ -140,22 +143,43 @@ def create_app(settings=None, engine=None):
         with session.begin():
             incident, created = create_manual_incident(session, payload)
             result = incident_dict(incident, details=True)
+        result["reviewVersion"] = incident.updated_at.isoformat()
         return JSONResponse(result, status_code=201 if created else 200)
 
+    @app.get("/api/admin/incidents/{incident_id}", dependencies=[Depends(require_admin)])
+    def get_editable_incident(incident_id: str, session=Depends(session_dependency)):
+        incident = session.get(Incident, incident_id)
+        if incident is None:
+            raise HTTPException(404, "Incident not found.")
+        return {**incident_dict(incident, details=True), "reviewVersion": incident.updated_at.isoformat()}
+
     @app.patch("/api/incidents/{incident_id}", dependencies=[Depends(require_admin)])
-    def patch_incident(incident_id: str, payload: dict = Body(...), session=Depends(session_dependency)):
+    def patch_incident(incident_id: str, payload: dict = Body(...), session=Depends(session_dependency),
+                       actor=Depends(editor_identity)):
+        values = dict(payload)
+        version = values.pop("reviewVersion", None)
+        if not isinstance(version, str) or not version:
+            raise HTTPException(422, "Open the incident before editing to obtain its review version.")
         with session.begin():
             incident = session.scalar(select(Incident).where(Incident.id == incident_id).with_for_update())
             if incident is None:
                 raise HTTPException(404, "Incident not found.")
-            edit_manual_incident(session, incident, payload)
-            result = incident_dict(incident, details=True)
+            previous_version = incident.updated_at
+            if version != previous_version.isoformat() or session.execute(update(Incident).where(
+                Incident.id == incident_id, Incident.updated_at == previous_version
+            ).values(updated_at=previous_version)).rowcount != 1:
+                raise ReviewConflict("stale_target", "Another edit was saved. Compare your draft with the latest record.")
+            before = incident_dict(incident, details=True)
+            edit_manual_incident(session, incident, values)
+            if not record_direct_revision(session, incident, before, actor, "Direct administrator edit"):
+                incident.updated_at = previous_version
+            result = {**incident_dict(incident, details=True), "reviewVersion": incident.updated_at.isoformat()}
         return result
 
     @app.get("/api/admin/incidents/{incident_id}/revisions", dependencies=[Depends(require_admin)])
     def get_incident_revisions(incident_id: str, session=Depends(session_dependency)):
         incident = session.get(Incident, incident_id)
-        if incident is None or incident.status != "published":
+        if incident is None:
             raise HTTPException(404, "Incident not found.")
         revisions = session.scalars(
             select(IncidentRevision)
@@ -266,6 +290,7 @@ def create_app(settings=None, engine=None):
     )
     def apply_candidate_update(
         candidate_id: str,
+        actor=Depends(editor_identity),
         payload: dict = Body(...),
         session=Depends(session_dependency),
     ):
@@ -310,7 +335,7 @@ def create_app(settings=None, engine=None):
                 incident_id,
                 changes,
                 payload.get("reason"),
-                expected_updated_at=version,
+                expected_updated_at=version, actor=actor,
                 independent_sources_confirmed=payload.get("independentSourcesConfirmed"),
             )
             result = incident_dict(incident, details=True)
@@ -319,9 +344,9 @@ def create_app(settings=None, engine=None):
         return result
 
     @app.post("/api/admin/candidates/{candidate_id}/approve", dependencies=[Depends(require_reviewer)])
-    def approve_report(candidate_id: str, payload: dict = Body(...), session=Depends(session_dependency)):
+    def approve_report(candidate_id: str, actor=Depends(editor_identity), payload: dict = Body(...), session=Depends(session_dependency)):
         with session.begin():
-            incident = approve_candidate(session, candidate_id, payload)
+            incident = approve_candidate(session, candidate_id, payload, actor=actor)
             return incident_dict(incident, details=True)
 
     @app.post("/api/admin/candidates/{candidate_id}/reject", dependencies=[Depends(require_reviewer)])
@@ -384,7 +409,7 @@ def create_app(settings=None, engine=None):
             raise HTTPException(409, str(error)) from None
 
     @app.post("/api/admin/import-workbook", dependencies=[Depends(require_admin)])
-    async def import_workbook_file(request: Request):
+    async def import_workbook_file(request: Request, actor=Depends(editor_identity)):
         content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         if content_type not in {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"}:
             raise HTTPException(415, "Upload the raw XLSX file with its spreadsheet content type.")
@@ -409,7 +434,7 @@ def create_app(settings=None, engine=None):
                 raise HTTPException(400, "The uploaded workbook is empty.")
             from .import_workbook import import_workbook
             try:
-                summary = await run_in_threadpool(import_workbook, workbook, session_factory=factory)
+                summary = await run_in_threadpool(import_workbook, workbook, session_factory=factory, actor=actor)
             except (ValueError, OSError, KeyError, BadZipFile, LargeZipFile, ParseError, InvalidFileException):
                 raise HTTPException(422, "The workbook could not be imported. Check its Database and Lists sheets and source columns.") from None
         fields = ["source_rows", "accepted_rows", "quarantined_rows", "mapped_rows", "unmapped_rows", "created_records", "existing_records", "reused_batch", "notification_events_created"]

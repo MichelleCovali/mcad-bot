@@ -60,8 +60,8 @@ Public reads:
 
 Administration requires a signed-in account with the appropriate role, or the optional `Authorization: Bearer <ADMIN_API_TOKEN>` credential for trusted scripts. Browser writes carry `X-MCAD-Request: 1` and use the same origin. See [operations](../docs/operations.md) for the role and invite workflow.
 
-- `POST /api/incidents` creates or idempotently updates a source record.
-- `PATCH /api/incidents/{id}` edits a record. Normal edits do not resend alerts.
+- `POST /api/incidents` creates a record. A matching source or identifier returns 409.
+- `PATCH /api/incidents/{id}` requires the opened record’s `reviewVersion`. An outdated version returns 409 with `stale_target`. Reload, compare and explicitly resubmit. An administrator can retrieve draft versions at `GET /api/admin/incidents/{id}`.
 - `GET /api/admin/candidates` lists pending review candidates; `status=all`,
   `status=approved` or `status=rejected` can inspect previous reviews.
 - `POST /api/admin/candidates/{id}/approve` requires a human-verified title and
@@ -76,8 +76,8 @@ Administration requires a signed-in account with the appropriate role, or the op
   with selected `sources` and optional reviewed text fields. A stale target or
   resolved report returns HTTP 409 with a machine-readable `code`. Successful
   updates preserve evidence, record one revision, and queue no alert.
-- `GET /api/admin/incidents/{id}/revisions` returns timestamps, reasons, changed
-  values, and added source URLs for a published incident, newest revision first.
+- `GET /api/admin/incidents/{id}/revisions` returns editors, timestamps, reasons, changed
+  values, development text and added source URLs, newest revision first.
 - `GET /api/admin/catalogs` returns workbook source fields and imported catalogs.
 - `GET /api/admin/ai-monitor` returns paused status, saved settings and run history.
 - `PATCH /api/admin/ai-monitor` saves settings without running a search. Enabling
