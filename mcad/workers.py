@@ -268,8 +268,8 @@ def process_update(factory, update_data, base_url="", *, settings=None):
 def feed_poll_once(factory, articles=None):
     from filters import matching_keywords
     if articles is None:
-        from news import fetch_articles
-        articles = fetch_articles()
+        from news import read_articles
+        articles = read_articles()
     with factory.begin() as session:
         state = session.get(WorkerState, "feed_baseline")
         baseline = state is None
