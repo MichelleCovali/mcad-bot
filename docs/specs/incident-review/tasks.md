@@ -104,3 +104,5 @@ and save, then expand the newest history entry to see both values, time and edit
 Verified in Chrome at desktop and 390px mobile widths, including keyboard
 activation and mobile overflow. Historical entries without authors show
 “Editor not recorded.” Revised workbook imports also create attributed entries.
+
+- [x] Verified in Chrome with 1,000 synthetic incidents at 390px width: pagination, accent-insensitive multi-term search, empty results, keyboard selection and cancelling or confirming a draft switch. All 53 frontend tests, four Sites checks and the production build passed.

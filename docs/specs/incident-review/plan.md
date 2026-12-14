@@ -30,3 +30,6 @@ For direct edits, extend the existing revision table, preserve its historical
 rows, and make the candidate reference optional. Guard the edit and revision
 inside one transaction. Reuse the current history view and source confirmation
 in a published incident editor. Compare stale drafts before enabling a fresh save.
+
+Reuse the explorer search index in the published incident picker. Show six matches
+per page and keep search separate from the explicit open-record action.

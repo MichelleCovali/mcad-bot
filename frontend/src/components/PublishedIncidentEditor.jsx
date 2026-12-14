@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createIncidentSearchIndex, searchIncidentIndex } from "../data/incidentSearch.js";
 import { UPDATE_TEXT_FIELDS } from "../data/incidentUpdates.js";
 import { IncidentRevisionHistory } from "./IncidentRevisionHistory.jsx";
 
@@ -97,6 +98,60 @@ function RecordEditor({ client, id, onSaved, onDirty }) {
   </section>;
 }
 
+const PAGE_SIZE = 6;
+
+function IncidentPicker({ items, selectedId, choose }) {
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(0);
+  const [open, setOpen] = useState(true);
+  const toggle = useRef(null);
+  const search = useRef(null);
+  const index = useMemo(() => createIncidentSearchIndex(items), [items]);
+  const matches = useMemo(() => searchIncidentIndex(index, query, {}), [index, query]);
+  const pages = Math.ceil(matches.length / PAGE_SIZE);
+  const current = Math.min(page, Math.max(0, pages - 1));
+  const start = current * PAGE_SIZE;
+  const selected = items.find((item) => item.id === selectedId);
+  useEffect(() => { if (open && selectedId) search.current?.focus(); }, [open, selectedId]);
+
+  return <>
+    {selected && <button className="secondary-action" ref={toggle} type="button" aria-expanded={open}
+      onClick={() => setOpen(!open)}>{open ? "Close search" : "Choose another incident"}</button>}
+    {open && <>
+      <label>Find an incident<input type="search" ref={search} value={query}
+        placeholder="Search title, year, country or reference" onChange={(event) => {
+          setQuery(event.target.value); setPage(0);
+        }} /></label>
+      <p role="status">{matches.length
+        ? `Showing ${start + 1}–${Math.min(start + PAGE_SIZE, matches.length)} of ${matches.length} incidents`
+        : "No incidents match your search."}</p>
+      {!matches.length && <button type="button" className="secondary-action" onClick={() => {
+        setQuery(""); setPage(0); search.current?.focus();
+      }}>Clear search</button>}
+      <ul className="incident-picker-results">
+        {matches.slice(start, start + PAGE_SIZE).map((item) => <li key={item.id}>
+          <button type="button" aria-current={item.id === selectedId ? "true" : undefined} onClick={() => {
+            if (choose(item.id)) {
+              setOpen(false);
+              requestAnimationFrame(() => toggle.current?.focus());
+            }
+          }}>
+            <strong>{item.title}</strong>
+            <span>{[item.year, item.locationName || item.incidentCountry, item.referenceNumber, item.victimIdentity]
+              .filter(Boolean).join(" · ")}</span>
+          </button>
+        </li>)}
+      </ul>
+      {pages > 1 && <nav aria-label="Incident search pages">
+        <button className="secondary-action" type="button" disabled={!current}
+          onClick={() => setPage(current - 1)}>Previous</button>
+        <button className="secondary-action" type="button" disabled={current + 1 === pages}
+          onClick={() => setPage(current + 1)}>Next</button>
+      </nav>}
+    </>}
+  </>;
+}
+
 export function PublishedIncidentEditor({ client }) {
   const [items, setItems] = useState(null);
   const [id, setId] = useState("");
@@ -116,12 +171,11 @@ export function PublishedIncidentEditor({ client }) {
         setError(""); setAttempt(attempt + 1);
       }}>Retry</button></p> : items === null ? <p role="status">Loading published incidents…</p> :
         items.length === 0 ? <p>No published incidents yet.</p> :
-          <label>Choose an incident<select value={id} onChange={(event) => {
-            if (!dirty || window.confirm("Discard your draft and open another incident?")) setId(event.target.value);
-          }}>
-            <option value="">Select a record…</option>
-            {items.map((item) => <option key={item.id} value={item.id}>{item.title}{item.year ? ` (${item.year})` : ""}</option>)}
-          </select></label>}
+          <IncidentPicker items={items} selectedId={id} choose={(next) => {
+            if (next !== id && dirty && !window.confirm("Discard your draft and open another incident?")) return false;
+            setId(next);
+            return true;
+          }} />}
     </section>
     {id && <RecordEditor key={id} id={id} client={client} onDirty={setDirty} onSaved={(result) =>
       setItems((rows) => rows.map((row) => row.id === id ? result : row))} />}

@@ -65,3 +65,7 @@ retains the draft for comparison and explicit resubmission. Record each edit wit
 its before/after values, timestamp and authenticated actor. Show the actual text
 of approved developments. Identify shared credentials by channel; leave unknown
 historical authors unattributed. Creating an incident cannot overwrite another.
+
+Administrators can find a published incident by typing several identifying details,
+browse bounded result pages, and compare year, location and reference before opening it.
+Searching or cancelling a switch preserves the current draft.

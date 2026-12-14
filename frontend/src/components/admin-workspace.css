@@ -391,3 +391,9 @@ body:has(.workspace), body:has(.workspace-loading) {
 .revision-reason { display: block; margin: .25rem 0 .45rem; }
 
 .revision-history p { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.incident-editor input[type="search"] { display: block; width: 100%; margin-top: .35rem; padding: .65rem; font: inherit; }
+.incident-picker-results { list-style: none; padding: 0; margin: .5rem 0; }
+.incident-picker-results button { width: 100%; background: white; color: inherit; text-align: left; padding: .65rem .8rem; border: 0; border-top: 1px solid #d5e0e3; cursor: pointer; font: inherit; }
+.incident-picker-results button:hover, .incident-picker-results button[aria-current] { background: #edf4f5; }
+.incident-picker-results span { display: block; font-size: .9em; }
