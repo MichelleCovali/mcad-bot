@@ -1,27 +1,43 @@
-# MCAD project overview
+# How MCAD works
 
-MCAD collects maritime cybersecurity reports for human review and presents published incidents on a public map and list. Public readers explore tracked events and their sources. Administrators curate the records, and Telegram subscribers can receive alerts. Incident eligibility and uncertainty rules live in the [draft domain rules](incident-selection-rules.md).
+The Maritime Cyber Attack Database (MCAD) records cybersecurity incidents affecting maritime organizations, vessels, ports, offshore infrastructure and navigation systems. Readers can search the public archive or subscribe to Telegram. Reviewers assess reports, and administrators manage published records, access and monitoring.
 
-## Existing behavior
+This overview describes [main at 3527091](https://github.com/MichelleCovali/mcad-bot/tree/3527091588f06598732122947edce9487cc6ba36), reviewed on 16 December 2026. Railway was still serving the 1 December revision at the time of inspection. The [release audit](release-audit.md) identifies which changes were pending. The [testing report](testing.md) covers the evidence for each version.
 
-| Area | Implementation |
-| --- | --- |
-| Public website | React/Vite serves the map, list, filters, and incident details. Reports without coordinates remain searchable in the list. The UI reads published incidents through the FastAPI API. [Frontend entry](../frontend/src/App.jsx), [data client](../frontend/src/data/incidents.js), [API](../mcad/api.py) |
-| Administration | The `/admin` interface loads the review queue using administrator bearer authentication. It supports editing proposal fields, rejecting with feedback, approving new incidents, and explaining or resolving possible matches. Related reports are blocked from ordinary publication until their relationship is resolved. A separate settings view includes workbook import, AI, and Telegram controls. [Admin panel](../frontend/src/components/AdminPanel.jsx), [request protection](../mcad/security.py), [relationship tests](../tests/test_candidate_relationships.py) |
-| Database and historical import | SQLAlchemy uses SQLite locally and PostgreSQL in hosting. Workbook imports preserve original fields, sources, and the available date and location precision. Imports do not queue publication alerts. Explicit migrations track versions 1–6, including feedback, monitoring, candidate alerts and relationships, and incident revisions. [Importer](../mcad/import_workbook.py), [import guide](data-import.md), [migrations](../mcad/migrations/__init__.py) |
-| Report ingestion | RSS polling creates pending candidates. Optional AI discovery and verification use the OpenAI Responses API and retain evidence and uncertainty on pending candidates. AI defaults off and requires explicit server and monitor settings. Saving a paused schedule does not start research. [Workers](../mcad/workers.py), [AI monitor code](../mcad/ai_monitor.py), [AI operation and limits](ai-monitor.md) |
-| Telegram | Workers deliver queued publication alerts to subscribers. Supported new AI candidates can send a separate subscriber research alert. A configured private editorial chat can also receive uncertain, conflicting and related drafts for review; acceptance still requires source corroboration and any relationship decision. Recipients who already received the research alert are excluded from the subsequent publication alert for that report. The default format remains a source link. [Publication delivery](../mcad/workers.py), [candidate delivery](../mcad/candidate_alerts.py), [backend guide](../mcad/README.md) |
-| Hosting | Docker builds and serves the frontend with the API and workers. Railway checks `/api/health` and uses PostgreSQL. The original standalone Telegram scripts are a legacy workflow. [Dockerfile](../Dockerfile), [Railway configuration](../railway.toml), [hosting guide](hosting.md), [root README](../README.md) |
+## From a report to the archive
 
-## Partially implemented and unverified
+1. **Collect.** The RSS worker records its first successful read as a baseline and queues relevant later stories. When enabled, AI discovery searches the open web for new incidents and developments. It runs a primary search and a complementary pass within the configured budget.
+2. **Check the evidence.** The worker compares leads with known reports and the archive, checks the reporting window, opens sources and records uncertainties. A repeated press release counts as one reporting origin. An operator profile can establish a maritime connection while the alleged incident remains unconfirmed.
+3. **Review.** An editor inspects the evidence, checks the affected organization and event date, and decides whether to approve, update or reject. A one-source lead can enter review. Publishing a new incident or changing confirmed facts requires two independent supporting origins. A single useful new citation can be added to an existing record without changing its facts.
+4. **Preserve the record.** A new incident gets its own identity. An update keeps the existing identity, earlier evidence and revision history. The published incident editor checks the version the administrator opened. If another edit wins, the administrator compares the latest saved value with the retained draft before resubmitting.
+5. **Notify.** The server queues eligible Telegram deliveries. Operators can review delivery status independently of the public record. A reviewed update or historical import does not send a new-incident alert.
 
-- **Existing behavior.** Commits through `7878f94` added a protected reviewed-update API. It checks that the report is pending and eligible, the target is published, and the target has the version the reviewer opened. It merges sources and records before/after snapshots, evidence, and a reason in the same transaction as the update. This path creates no Telegram alert. [API](../mcad/api.py), [update service](../mcad/service.py), [revision tests](../tests/test_incident_revisions.py)
-- **Original local baseline.** At the initial inspection, the working tree contained an update comparison, target and source selection, and API wiring for pending reports flagged as related. The UI can preselect a suggested target, offers a limited set of text fields, and currently displays a save error without a dedicated reload-and-compare flow. Settings and review are still on the same screen. The [implementation checklist](specs/incident-review/tasks.md) records the completed workflow changes and remaining verification. [Admin panel](../frontend/src/components/AdminPanel.jsx)
-- **Known limitations.** Source and title matching are conservative heuristics. Opened sources and automated tests do not establish that claims are accurate or genuinely independent. Telegram can retry after a crash between sending and recording delivery. Run limits and usage records do not guarantee a dollar cap. [AI monitor guide](ai-monitor.md)
-- **Needs confirmation.** The domain rules await client confirmation. Live AI access, accuracy and actual billing, scheduling in operation, and the deployed branch and settings were outside this baseline. Revision storage exists. The [incident review specification](specs/incident-review/spec.md) includes an administrator-only history view for the next release.
+For example, an article can link to an earlier port outage and supply a new source. If that source repeats the original statement, it may improve the references while leaving the cause unconfirmed. If two independent accounts establish a new material fact, the editor can select that change, confirm the original incident and save a revision. [Selection rules](incident-selection-rules.md) · [Review decisions](operations.md#review-and-edit-incidents)
 
-## Safe local development and verification
+## Components and ownership
 
-Use the [local setup](hosting.md#локальная-разработка) with a fresh SQLite database, synthetic data, and a local-only administrator token. Before starting the API, verify the effective environment points to that database, blank out OpenAI and Telegram credentials, and set the background, RSS, Telegram, and AI flags to false. Vite proxies `/api` to port 8090 locally. Keep production credentials and the real client workbook outside test fixtures.
+| Component | Responsibility | Reference |
+| --- | --- | --- |
+| React explorer | Search, country roles, shared map and list filters, incident details and shareable links | [Frontend guide](../frontend/README.md) |
+| Administrative workspace | Account sessions, review queue, published records, discovery settings, feedback, prompt versions and invitations | [Operating guide](operations.md) |
+| FastAPI and SQLAlchemy | Validate requests, enforce roles, persist reports, revisions and outbox records, serve the built site | [Backend reference](../mcad/README.md) |
+| RSS and AI workers | Poll feeds, discover leads, compare evidence, record attempts and prepare review candidates | [Workers](../mcad/workers.py) · [AI monitor](ai-monitor.md) |
+| Telegram workers | Process subscriptions, route draft and publication messages, retry temporary failures and record feedback | [Delivery and review](operations.md#telegram-delivery-and-review) |
+| PostgreSQL and workbook import | Preserve original fields, source references, dates, geographic precision and import history | [Workbook guide](data-import.md) · [Migrations](../mcad/migrations/__init__.py) |
+| GitHub Actions and Railway | Test each push and PR, build the image, apply schema migrations at startup and check readiness | [Checks](ci.md) · [Hosting](hosting.md) |
 
-Follow [automated checks](ci.md) for Python, frontend, PostgreSQL, and container commands. At the original baseline with the existing work in progress, the isolated backend run passed 89 tests with 7 opt-in PostgreSQL and private-workbook checks skipped. The frontend data suite passed 36 tests. These checks cover specific API, storage, and form behavior. They leave browser journeys, PostgreSQL in this run, and live integrations to separate verification.
+## What recipients see
+
+On the reviewed main commit, a configured private review chat receives AI drafts, including uncertain or related reports. With that routing disabled, active subscribers can receive eligible, supported new research alerts. A publication alert can then reach subscribers who have not already received that report. A crash between an external send and the database acknowledgement can still produce a repeat delivery. [Notification implementation](https://github.com/MichelleCovali/mcad-bot/blob/3527091588f06598732122947edce9487cc6ba36/mcad/candidate_alerts.py)
+
+The public list includes incidents without usable coordinates. The map can display a documented headquarters reference with an explicit label. The victim's country, a company's headquarters and the incident location are separate facts. Dates retain the precision supported by the sources.
+
+## Monitoring and costs
+
+New installations default to three scheduled runs per UTC day, five candidates per discovery pass and a ceiling of 60 web actions per run. Operators can select 3, 4 or 6 runs per day. Existing installations retain their saved settings. The dashboard records attempts, source checks and estimated costs where usage is available. The [benchmark tables](testing.md#live-discovery-results) separate web actions, query strings, billed searches, saved drafts and independent confirmations.
+
+A complete search run records what the worker attempted. Independent comparison against known cases is needed to measure omissions. The reviewed main version retains up to 30 deferred leads in a run snapshot. Usage history, grouped verification and later local recovery experiments have separate release status. [Release boundaries](release-audit.md#open-pull-request-and-local-changes)
+
+## Running and changing MCAD
+
+Start with the [local development guide](hosting.md#local-development) and an isolated SQLite database. Run the [test suite](ci.md) with synthetic providers and optional disposable PostgreSQL. The [roadmap](roadmap.md), [review specification](specs/incident-review/spec.md) and [discovery specification](specs/discovery-coverage/spec.md) record the expansion plans and acceptance criteria. Keep changes on a feature branch, review the PR, verify CI and compare the active Railway SHA with the approved revision.

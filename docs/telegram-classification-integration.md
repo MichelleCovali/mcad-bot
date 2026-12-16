@@ -1,91 +1,79 @@
-# Telegram classification corrections on the operations branch
+# Telegram classification corrections
 
-This opt-in extension builds on the existing **internal Telegram review chat**.
-It does not replace Accept / Apply update / Reject, the two-source publication
-checks, or the web-based review process. A correction changes only a pending
-AI candidate's proposed classification; it does **not** publish an incident.
+An authorized reviewer can change the proposed maritime category or incident
+method on an eligible AI draft from the internal Telegram review chat. Saving
+the correction leaves the report pending. Publication requires a separate
+decision and the usual source checks.
 
 ## Configuration
 
-Keep `ENABLE_TELEGRAM_CLASSIFICATION_ACTIONS=false` in production until the
-client has approved the choice list and a live test has succeeded. For an
-isolated test bot and test database, configure:
+The feature defaults to `ENABLE_TELEGRAM_CLASSIFICATION_ACTIONS=false`.
+Keep it disabled in production until the client approves the available choices
+and a test succeeds with an isolated bot. For that test, use a separate database
+with fictional candidates and configure the following server variables.
 
 ```dotenv
 TELEGRAM_BOT_TOKEN=<test bot token>
 TELEGRAM_REVIEW_CHAT_ID=<numeric test review chat ID>
-TELEGRAM_REVIEWER_IDS=<numeric authorized user ID>
+TELEGRAM_REVIEWER_IDS=<comma-separated numeric reviewer IDs>
 ENABLE_BACKGROUND_WORKERS=true
 ENABLE_TELEGRAM_POLLING=true
 ENABLE_TELEGRAM_CLASSIFICATION_ACTIONS=true
+ENABLE_FEED_POLLING=false
+ENABLE_AI_SEARCH=false
+ENABLE_AI_FEEDBACK=false
 ```
 
-Use an isolated database and fictional candidates. Never run fictional
-records against the public MCAD site. Stop any other long-polling process for
-the same test bot before testing.
+Stop other long-polling processes for the same test bot before testing.
+See [Telegram delivery and review](operations.md#telegram-delivery-and-review)
+for draft routing.
 
 ## Review procedure
 
-1. A **supported, pending, new AI report** is delivered to the configured
-   Telegram review chat. Existing incident updates do not offer this action.
-2. An allowlisted reviewer selects **Correct classification**.
-3. The reviewer selects **Maritime category** (`victimType`) or
-   **Incident method** (`method`), then one predefined replacement value.
-4. The bot displays the previous and proposed value and requires an explicit
-   **Save correction (no publication)** confirmation within 15 minutes.
-5. The system saves the revised field in `Candidate.proposed_fields` and
-   appends an entry to `Candidate.evidence.classificationReviews` with the
-   reviewer Telegram user ID, old and new values, field and UTC time.
-6. The candidate remains **pending**. The reviewer must separately approve
-   or reject it using the existing workflow.
+1. Open a supported, pending AI draft delivered to the configured review chat.
+   Drafts with a suggested incident or a material update are ineligible.
+2. Select **Correct classification** and choose a field and replacement value.
+3. Compare the previous and proposed values. Within 15 minutes, choose
+   **Save correction (no publication)** or **Cancel**.
+4. The service writes the new value to `Candidate.proposed_fields` and appends
+   an entry to `Candidate.evidence.classificationReviews`. The entry includes
+   the reviewer’s Telegram user ID, field, previous value, new value and UTC time.
+5. Check the corrected draft. An eligible **Accept** action publishes immediately
+   after the source checks. Use the web queue for further edits, or reject the
+   report with an explanation.
 
-The options are deliberately limited, pending client approval:
+| Field | Available choices |
+| --- | --- |
+| Maritime category (`victimType`) | Vessel, Port, Offshore infrastructure, Undersea infrastructure, Other maritime infrastructure |
+| Incident method (`method`) | AIS spoofing, GPS spoofing, GPS jamming, Ransomware, Other / undetermined |
 
-- Maritime category: Vessel; Port; Offshore infrastructure; Undersea
-  infrastructure; Other maritime infrastructure.
-- Incident method: AIS spoofing; GPS spoofing; GPS jamming; Ransomware;
-  Other / undetermined.
-
-The bot edits only the inline buttons on the original review message. In a
-group review chat, different authorized users share that visible menu;
-confirmation is still bound to the individual reviewer. A private review chat
-is preferable when only one person reviews reports.
+The bot updates the inline keyboard on the original review message. Reviewers
+in a group share that visible menu. Only the reviewer who initiated a correction
+can confirm it. Use the web editor for classifications outside the menu.
 
 ## Safeguards and compatibility
 
-- Authorization checks the actual Telegram user ID, configured review chat,
-  delivered message ID, and delivery UUID on **every** callback.
-- The correction feature is disabled by default. Forged callbacks cannot
-  enable it.
-- Confirmation uses a random 8-character nonce and an expiring server-side
-  state record bound to the reviewer, candidate, delivery, and chat.
-- Changed or no-longer-pending drafts cannot be corrected. Duplicate taps
-  cannot append duplicate audit records.
-- Corrections never create incidents or publication notifications.
-- Source independence and publication requirements remain enforced by the
-  new operations branch's existing `editorial.approve_candidate` pathway.
-- No schema migration was added: the updated values and audit history use
-  the existing `proposed_fields`, `evidence`, and `worker_state` database fields.
-  The old feature branch's conflicting `v0005_candidate_relationships`
-  migration must **not** be copied into this integration branch.
+Each callback checks the Telegram user, configured chat, delivered message and
+delivery ID. The server binds an expiring confirmation code to the reviewer,
+candidate, delivery and chat. On save, it checks that the draft is still eligible
+and the selected field still has the expected value. Repeated taps cannot
+append the same correction twice.
+
+The feature uses the existing `proposed_fields`, `evidence` and `worker_state`
+storage. Apply the repository's [versioned migrations](../mcad/migrations/__init__.py)
+in order. The [editorial service](../mcad/editorial.py) enforces publication
+requirements separately. A classification correction creates no publication
+event. On `main`, the prompt-learning workflow uses explained rejections.
+Classification edits are recorded in the draft audit trail.
 
 ## Automated tests
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest tests/test_telegram_classification_integration.py -q
-.\.venv\Scripts\python.exe -m pytest -q
+```sh
+python -m pytest -q tests/test_telegram_classification_integration.py
+python -m pytest -q tests
 ```
 
-These use isolated SQLite databases and synthetic Telegram callbacks, not a
-live bot. Test authorized and unauthorized callbacks, confirmation, expiry,
-stale edits, non-publication, and subsequent separate approval.
-
-## Known limitations
-
-- Corrections are audited but **not yet converted into AI prompt-learning
-  cases**. The existing AI feedback learning pipeline processes rejections.
-- The fixed Telegram menu is not a comprehensive maritime taxonomy.
-- There is no standalone live Telegram end-to-end test in the automated suite.
-- The operations branch's existing Accept action publishes directly after its
-  own source checks. A separate two-step approval confirmation can be
-  considered later if agreed with the client.
+The integration tests use temporary SQLite databases and synthetic Telegram
+callbacks. They cover authorization, confirmation, expiry, stale changes,
+duplicate taps and subsequent approval. A live end-to-end bot check remains
+a separate step. See [testing and evaluation](testing.md).

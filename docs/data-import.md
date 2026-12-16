@@ -1,51 +1,128 @@
-# Импорт MCAD из Excel
+# Importing the MCAD Excel archive
 
-Импорт сохраняет исходные поля, ссылки и происхождение данных. Исходный XLSX читается локально и не изменяется; формулы не выполняются. Файл, отчёты и БД не должны попадать в Git или в `frontend/public`: для них используется игнорируемая папка `data/`.
+The importer reads the `Database` and `lists` worksheets in an XLSX workbook.
+It preserves the original fields, links and source metadata. It opens the file
+read-only and reads stored formula results without executing formulas.
 
-После установки Python-зависимостей и настройки `DATABASE_URL` создайте схему и выполните импорт из корня проекта:
+**Accepted historical rows become published incidents.** The import uses
+`notify=False`, so it generates no Telegram alerts. Published incident details
+include raw workbook fields and provenance. Review the content before importing.
+Keep the workbook, reports and local databases in the ignored `data/` directory
+or another private location outside the public frontend.
+
+## Run an import
+
+Administrators can upload a workbook of up to 10 MiB under **AI discovery →
+Historical workbook import** in `/admin`. The server removes the temporary file
+after processing. The database retains the imported content.
+
+To inspect the workbook from the command line, install the
+[Python dependencies](hosting.md#local-development) and run this from the
+repository root. The dry run writes a report without connecting to a database.
+
+```sh
+python -m mcad.import_workbook /path/to/MCAD.xlsx --dry-run --report data/import-preview.json
+```
+
+Check the totals and warnings in the report. Before writing records, confirm
+the target `DATABASE_URL` in the server environment and back up the target
+database. Keep connection credentials out of command arguments.
 
 ```sh
 python -m mcad migrate
 python -m mcad.import_workbook /path/to/MCAD.xlsx --report data/import-report.json
 ```
 
-Для проверки без подключения к БД добавьте `--dry-run`. Адрес БД берётся из конфигурации сервера, а не из аргументов команды; не сохраняйте пароль подключения в документации. Исторический импорт всегда использует `notify=False`: существующие 440 записей не создают Telegram-уведомлений.
+A batch commits in one transaction. A database error rolls back the batch.
+An identical SHA-256 file digest reuses the previous batch and creates zero
+records and zero alerts. A changed workbook updates records with matching
+external IDs and preserves records omitted from the new file. On `main`, changes
+to existing records are attributed to the importer in revision history.
 
-## Состав проверенного источника
+## Reference workbook
 
-В версии, исследованной 2026-10-22, лист `Database` содержит **440 непустых записей**, 33 именованных поля, 9 пустых завершающих строк и две пустые колонки. Все записи имеют заголовок, год и номер ссылки. Автофильтр источника заканчивается на строке 425, но записи продолжаются до строки 441; импорт читает все непустые строки независимо от фильтров.
+The workbook inspected on 22 October 2026 contained 440 nonblank data rows,
+33 named columns, nine trailing blank rows and two blank columns. Every record
+had a title, year and reference number. The autofilter ended at row 425, but
+the data continued through row 441. The importer reads every nonblank row.
 
-Номеров ссылки 431: девять номеров используются для двух разных записей. Они не объединяются. Внешний идентификатор формируется из номера и SHA-256 нормализованного заголовка; перестановка строк его не меняет. Если однажды появятся одинаковые номер и заголовок, добавляется отпечаток исходных значений и порядковый номер точного повтора. Изменение самого заголовка требует ручного сопоставления со старой записью: импорт не угадывает, относится ли исправление к прежнему инциденту.
+| Check | Result for that workbook |
+| --- | ---: |
+| Accepted rows | 440 |
+| Quarantined rows | 0 |
+| Distinct reference numbers | 431 |
+| Distinct incident identities | 440 |
+| Records with coordinates | 426 |
+| Unique coordinate pairs | 365 |
+| Records without coordinates | 14 |
+| Alerts on initial import or replay | 0 |
 
-Повторный импорт файла с тем же SHA-256 возвращает существующий пакет импорта, создаёт ноль записей и ноль уведомлений. Другой файл с теми же внешними идентификаторами обновляет соответствующие записи. Весь пакет записывается одной транзакцией: ошибка БД откатывает пакет целиком.
+Nine reference numbers each occurred on two distinct rows. External IDs combine
+the reference number and a SHA-256 digest of the normalized title. Reordering
+rows preserves identity. If both fields repeat within one workbook, a digest of
+the source values and an occurrence counter distinguish the rows. A title
+change can produce a new identity. Reconcile title changes with the previous
+record before importing a revised workbook.
 
-## Поля и связи
+## Fields and provenance
 
-Все 33 поля доступны как нормализованные поля БД. `Reference URL` разбирается в отдельные ссылки; `Victim identity`, `Threat Actor` и местоположение связаны с записью через дочерние таблицы. Составные названия организаций и акторов не разделяются по запятым автоматически: такая запятая может быть частью имени.
+The [importer](../mcad/import_workbook.py) defines all 33 expected headers
+in `SOURCE_FIELDS`. It validates the headers, maps data to database fields and
+extracts individual URLs from `Reference URL`. Related tables store sources,
+victim organisations, threat actors and locations. Commas in an organisation
+or actor name can be part of the name, so the importer preserves compound names.
 
-В `raw_fields` остаются оригинальные заголовки с пробелами и исходные значения. `_cells` содержит адреса ячеек, Excel-типы и форматы, текст формул, их сохранённые значения и обычные гиперссылки. Сохраняются различия между `null`, пустой строкой и пробелами. `_source` содержит SHA-256, лист и строку источника; `_country_relations` связывает каждую страну с ролью и кодом из листа `lists`.
+- `raw_fields` retains original headers, whitespace and source values, including
+  distinctions between null, an empty string and spaces.
+- `_cells` records cell addresses, Excel types and formats, formula text, cached
+  results and hyperlinks. `_source` records the file digest, sheet and row.
+- `_country_relations` links countries to their role and the relevant code in
+  `lists`. Aliases such as `USA`, `UK` and `UAE` and spellings such as
+  `Ukarine`, `Vietman` and `Libanon` resolve to catalogue entries. The original
+  strings survive. Unresolved regions or place names such as `Asia Region`
+  and `Geoje-si` remain available for review without an inferred country code.
+- `ImportBatch` metadata preserves nonblank `lists` rows, source tables, data
+  validation rules, named ranges and catalogues. The reference workbook had
+  249 ISO codes, three impact areas, 13 methods and nine victim types. The
+  uncoded `Other` entry and the catalogue attribution row remain source data.
+  Additional and compound categories are retained.
 
-В метаданных `ImportBatch` сохраняются все непустые строки `lists`, исходные определения таблиц и валидации, именованные диапазоны и справочники. В источнике 249 ISO-кодов, отдельное значение `Other` без кода и строка со ссылкой на происхождение справочника; последние две строки сохраняются как исходные данные и не превращаются в страны. Справочники содержат 3 области воздействия, 13 методов и 9 типов жертв. Их значения не ограничивают импорт: новые и составные категории сохраняются.
+## Geography and dates
 
-`USA`, `UK`, `UAE` и известные варианты названий сопоставляются с кодами справочника. Очевидные варианты написания `Ukarine`, `Vietman`, `Libanon` также нормализуются, а исходное написание остаётся в `raw_fields`. Неопределённые значения и регионы не получают выдуманный код страны. Например, `Asia Region` и `Geoje-si` остаются неразрешёнными значениями для проверки.
+The original coordinates may identify a port, city, capital, region or approximate
+position. In 152 records the location text matched the country name. A valid
+pair receives `location_precision=source_provided`, which records where the
+coordinates came from and leaves their accuracy unspecified. Shared coordinates
+do not combine incidents.
 
-## География и даты
+One pair used whitespace instead of a comma. The parser handled it locally.
+The importer preserves the latitude/longitude order and makes no geocoding
+requests. Invalid or missing coordinates stay in the raw fields. The record
+remains searchable in the list without a marker. Of the 14 unmapped rows, one
+listed several cities, eight supplied only a country and five supplied neither
+a country nor a location.
 
-**426 записей** имеют координаты из источника, **14** остаются без точки. Одна исходная пара разделена пробелами вместо запятой; она разбирается без геокодирования. Из 14 записей без координат одна описывает несколько городов, восемь содержат только страну, пять не имеют ни страны, ни места.
+The importer stores the year, month and end year separately. In the reference
+file, 63 records lacked a month and 13 spanned multiple years. The file supplied
+no exact days. The importer leaves `date_start` null and represents available
+precision in `date_text` and `date_precision`. It never derives a day from the
+reference number. One reference year conflicted with the `Year` column. The
+explicit column took precedence and the report recorded a warning.
 
-Исходные точки могут обозначать порт, город, столицу, регион или приблизительную позицию. В 152 строках текст места совпадает с названием страны. Они помечены `location_precision=source_provided`; это не подтверждение точного места атаки. Импорт не запрашивает внешний геокодер, не подставляет центры стран и не меняет местами широту и долготу. Некорректные или отсутствующие координаты сохраняются в исходных полях, а запись остаётся в БД и списке без маркера. 426 записей используют 365 различных числовых точек; совпадающие координаты не служат причиной объединять инциденты.
+## Verify the result
 
-Год сохраняется отдельно от месяца и конечного года. У 63 записей месяц неизвестен; 13 записей охватывают несколько лет. Точного дня в источнике нет, поэтому `date_start` остаётся `null`, а `date_text` и `date_precision` отражают месяц, год или диапазон. Последние цифры номера ссылки не трактуются как день. В одном случае год номера расходится с колонкой `Year`; используется явно указанная колонка, а расхождение попадает в отчёт.
-
-## Контроль полноты
-
-Отчёт показывает число исходных, принятых, помещённых на проверку, отображаемых и неотображаемых на карте строк, предупреждения и ID пакета. Каждая непустая строка должна соответствовать инциденту либо сохранённой исходной строке с причиной проверки. Строка без обязательного заголовка сохраняется в карантине и `ImportRow`, а не исчезает. Для текущего источника: 440 принятых строк, 0 в карантине, 426 точек, 14 записей без точки.
-
-Проверки парсера, атомарности, карантина и тихого повторного импорта:
+Check that `source_rows = accepted_rows + quarantined_rows` and that the mapped
+and unmapped totals add up to the accepted count. A missing title places the
+row in quarantine with a reason. The batch retains the original `ImportRow`
+without an incident ID. The write report also includes the batch ID, warnings,
+the number of new records and the notification count.
 
 ```sh
-python -m pytest tests/test_import_workbook.py
-MCAD_TEST_WORKBOOK=/path/to/MCAD.xlsx python -m pytest tests/test_import_workbook.py
+python -m pytest -q tests/test_import_workbook.py
+MCAD_TEST_WORKBOOK=/path/to/MCAD.xlsx python -m pytest -q tests/test_import_workbook.py
 ```
 
-Первый вариант выполняет автономные проверки; второй дополнительно проверяет фактический частный источник, все 440 записей, сохранность файла и повторный импорт в временную SQLite-БД. Исходный файл не требуется и не публикуется в CI.
+The first command runs isolated parser, transaction, quarantine and replay tests.
+The second adds checks against the private reference file, including the 440-row
+count, file integrity and repeat import into temporary SQLite. CI uses synthetic
+fixtures and requires no private workbook.

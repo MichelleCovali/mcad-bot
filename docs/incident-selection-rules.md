@@ -1,3 +1,5 @@
+# Maritime incident selection rules
+
 MCAD collects reports of cybersecurity incidents affecting vessels, ports, maritime organisations, offshore facilities, and related systems. Reports may describe confirmed or suspected incidents, but their uncertainty must be clearly recorded. General threats, hypothetical attacks and ordinary physical attacks without a cyber or electronic-navigation component are excluded.
 
 ## Include
@@ -43,13 +45,11 @@ Record what is reported, what supports it and what remains unknown.
 Link updates to the existing incident instead of creating a new one.
 Keep useful additional sources even when they describe the same event.
 
-## Research modes
+## Research scope
 
-- Recent discovery: find newly reported incidents and material updates.
-- Historical research: investigate older incidents and client-provided
-  leads that may be missing from MCAD.
-
-The recent-reporting time limit does not apply to historical research.
+The scheduled worker looks for newly reported incidents and material updates.
+Historical research would cover older incidents and client-provided leads
+without the recent-reporting limit. This remains a [roadmap item](roadmap.md).
 
 ## Publication
 

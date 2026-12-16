@@ -1,10 +1,10 @@
 # Design QA — MCAD map frontend
 
-Date: 2026-10-22
+This is the historical test record for 22 October 2026. Screen names and authentication refer to that prototype. See the [frontend guide](README.md) for the current workflow and the [testing report](../docs/testing.md) for the latest verification.
 
-Current result: automated checks, production build and local desktop/mobile browser checks passed. Current hosted evidence is recorded below; historical screenshots describe the earlier empty-map prototype. A successful Google Maps session has not been tested without an API key.
+The automated checks, production build and local desktop and mobile walkthroughs passed. The screenshots also document the earlier empty-map prototype. The team could not verify a Google Maps session without an API key.
 
-## Current implementation scope
+## Scope of the October checks
 
 - The source map header, typography, assets, navigation labels, filters and map controls are retained. The visual source is https://maritimecybersecurity.nl/.
 - Published incidents load from the same-origin `/api`. The development proxy targets `http://127.0.0.1:8090`.
@@ -31,7 +31,7 @@ The frontend data tests cover cancellation forwarding, HTTP/network/JSON/schema 
 
 The inspected build contains application JavaScript/CSS, original interface images/fonts, the app HTML and static deployment files. Incident records are requested at runtime; neither the supplied workbook nor local database files are bundled.
 
-## Current browser verification
+## October browser verification
 
 The coordinating task checked the database-connected interface in the in-app browser at the default 1280 × 720 viewport and a temporary 390 × 844 viewport, then restored the default. Verified real mapped/unmapped records, full original fields and references, a direct incident URL, marker popup to detail navigation, mobile filters/list/detail layout, and administrator login rejection/acceptance. A manual publication was tested only in a disposable local SQLite database; no QA fixture was published to production.
 

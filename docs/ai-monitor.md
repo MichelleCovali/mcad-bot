@@ -1,53 +1,45 @@
 # AI incident monitoring
 
-The monitor is implemented but **paused by default**. Adding `OPENAI_API_KEY`, deploying,
-opening the administrator panel, importing Excel, and saving a schedule do not start a search.
-Automated checks use synthetic clients. An explicitly requested local live pilot is
-documented separately below; adding credentials still does not activate monitoring.
+This guide describes [main at 3527091](https://github.com/MichelleCovali/mcad-bot/tree/3527091588f06598732122947edce9487cc6ba36). The [release audit](release-audit.md) records which revision Railway was running. See the [testing report](testing.md) for action limits, query counts, costs and independent comparisons.
+
+**New installations start paused.** Opening the admin page, entering a key or saving a paused schedule does not start a search. The [November pilot](#local-live-pilot-23-november-2026) describes historical tests.
 
 ## Configuration and activation
 
-Keep `ENABLE_AI_SEARCH=false` in Railway while preparing the application. Keep the OpenAI
-key in the backend service variables; it is never returned by the API or bundled into the
-frontend. The administrator panel reports only whether a key is configured.
+1. Keep `ENABLE_AI_SEARCH=false` while setting up the application. Store `OPENAI_API_KEY` on the server. The dashboard shows whether a key is present and never displays the key itself.
+2. Choose a schedule and a limit on web actions. One search, opening one page or looking for text on one page each counts as an action. [Compare the measured costs and results](testing.md#which-setting-should-we-use).
+3. When ready to incur API charges, set `ENABLE_AI_SEARCH=true` on the server and enable monitoring in **AI discovery**. Manual runs require both switches and a key. Scheduled runs also require `ENABLE_BACKGROUND_WORKERS=true`.
+4. To prevent new runs, pause monitoring in the dashboard. The worker checks for a pause before each paid step and before saving candidates. A request already in progress can still incur charges.
 
-There are two independent switches:
+| Setting | Default | Available choices |
+| --- | --- | --- |
+| Runs per UTC day | 3 | 3, 4 or 6 |
+| Proposed reports per search pass | 5 | 1 to 10 |
+| Web actions per run | 60 | 2 to 60 |
 
-1. The server environment variable `ENABLE_AI_SEARCH` defaults to `false`.
-2. The saved administrator setting `enabled` also defaults to `false`.
+Upgrades preserve the saved limits. Each run shares its allowance across the two searches and verification. The worker can use part of the verification allowance to look up a location.
 
-Both switches and a configured key are required for any paid search, including a manual
-run. The server blocks enabling the saved switch while its environment switch is off.
-Later activation must be intentional: enable the server switch, then enable monitoring
-in the administrator settings. A background schedule additionally requires
-`ENABLE_BACKGROUND_WORKERS=true`. A manual run does not require background workers.
-Pausing in the panel prevents new runs and is checked again immediately before each paid
-stage and before candidate storage. It cannot cancel a provider request already in flight.
+### How the schedule works
 
-Settings allow **3, 4, or 6 runs per day** (intervals of 8, 6, or 4 hours),
-1–10 discovery proposals per pass, and 2–60 web tool calls per run. New installations
-default to 3 runs/day, 5 candidates and 60 actions. Upgrades preserve existing action
-allowances; changing a local pilot does not change production settings.
-The reporting window is automatic. The first collection covers the UTC day and at
-least one scheduled interval plus overlap. Subsequent runs continue from the last
-durably recorded, non-truncated discovery pair, overlapping by 2, 1.5 or 1 hours for
-3, 4 or 6 daily runs respectively. Failed or partial discovery cannot advance the
-checkpoint. Downtime is caught up in bounded windows with at most 24 hours of progress
-per run, preserving the earliest failed initial interval. Exact comparison and replayed
-searches never advance the live checkpoint. The historical `lookbackHours` API field
-is accepted for compatibility but no longer controls continuous collection or appears
-as an editable setting.
-The schedule begins when
-enabled and due; it is interval based rather than tied to local wall-clock hours.
-Daily quotas use UTC and include manual, failed, and interrupted attempts because those
-attempts may already have incurred usage. A database lease prevents overlapping workers
-or manual runs. There are no automatic provider retries.
+| Runs per day | Time between runs | Time rechecked for late reports |
+| ---: | ---: | ---: |
+| 3 | 8 hours | 2 hours |
+| 4 | 6 hours | 90 minutes |
+| 6 | 4 hours | 1 hour |
 
-Administrator endpoints (administrator session or optional maintenance bearer credential):
+The first run checks the current UTC day and reaches back at least one full interval plus the overlap shown above. Subsequent runs resume from the last point where both search passes finished and the worker saved the results. After downtime, the worker catches up by up to 24 hours per run. It preserves the earliest unfinished interval if the first search fails.
 
-- `GET /api/admin/ai-monitor`: settings, readiness and recent runs.
-- `PATCH /api/admin/ai-monitor`: save settings; this request does not run a search.
-- `POST /api/admin/ai-monitor/runs`: run once only after both activation switches pass.
+The schedule starts when monitoring is enabled and a run is due. It does not depend on local clock times. Failed or incomplete discovery, a replay or a search with a fixed comparison period cannot move the starting point forward. If verification fails later, the next search can still move forward when both discovery passes completed successfully and the worker saved the leads for retry. [How the worker chooses the next period](../mcad/research_windows.py) The API still accepts the old `lookbackHours` field for compatibility. It has no effect on the schedule.
+
+Daily limits count manual, failed and interrupted attempts because they may incur charges. A database lease prevents overlapping runs. The worker does not automatically retry provider requests.
+
+### Administrator API
+
+Use an administrator session or a configured maintenance token.
+
+- `GET /api/admin/ai-monitor` returns the settings, readiness and recent runs.
+- `PATCH /api/admin/ai-monitor` saves the settings without starting a run.
+- `POST /api/admin/ai-monitor/runs` requests one run subject to the activation checks and daily limit.
 
 ## Research and review
 
@@ -85,10 +77,11 @@ research stages. This guides searches toward new articles and missing origins wi
 blacklisting publishers. The provider's built-in search tool still controls individual
 opens, so this is not a hard no-revisit guarantee or content-change detector. Observed
 repeat opens are counted, and journal entries never establish fresh corroboration.
-Candidate limits are shared across passes before verification. Deferred grounded leads
-are carried in a bounded run backlog. Verification batches also reserve capacity for
-a search and two opened sources per report; with the default allowance this selects
-up to five reports per batch (six maximum at higher candidate/action allowances).
+Each discovery pass has its own proposal limit. The worker combines both sets
+of leads before choosing which ones to verify. It saves up to 30 deferred
+leads per run. Overflow can leave leads outside the saved list. The worker
+reserves one search and two page opens per report. At the default settings
+it selects up to five reports for verification. Higher limits allow up to six.
 Selected leads omitted from a valid response stay in
 the backlog. Larger batches receive a proportionate output allowance, capped at 18,000
 tokens. Recent unresolved drafts are rechecked after a
@@ -120,12 +113,13 @@ English month names are normalized without inventing day-level precision. A comp
 response may contain a dangling in-progress tool item; it contributes no accepted
 sources or completed tool calls. Failed or incomplete overall responses still fail.
 
-Every result is a pending candidate. A configured private editorial chat receives
-pending AI drafts, including `needs_review` and `contradicted` reports, clearly marked
-for further verification. These drafts have no Telegram acceptance action. The editor
-can inspect the evidence in MCAD or reply with `/reject` and an explanation. Subscriber
-research alerts remain restricted to supported new reports; possible updates and
-duplicates never alert subscribers. Publication in either surface requires at least
+Every saved AI report starts as a pending candidate. When private review is
+enabled, the editorial chat receives pending AI drafts. Drafts marked
+`needs_review` or `contradicted` need further verification and cannot be accepted
+in Telegram. The editor
+can inspect the evidence in MCAD or reply with `/reject` and an explanation. With
+private review disabled, only supported new reports can generate subscriber research
+alerts. Possible updates and duplicates stay in the review queue. Publication in either surface requires at least
 two independent reporting origins.
 Explained rejections become confirmed regression cases for the prompt workflow.
 See [the operations guide](operations.md) for the review chat configuration.
@@ -173,16 +167,18 @@ the publication alert. Other active subscribers can still receive publication. S
 and approval lock the same candidate so they cannot normally race into two messages;
 the existing crash-after-send limitation remains because Telegram has no idempotency key.
 
-The administrator's Telegram panel can send a labelled connection test to the configured
-test chat, at most once per minute. It neither runs AI nor creates an incident. Automated
+The administrator can send a real connection test to the configured
+`TELEGRAM_CHAT_ID` at most once per minute. It neither runs AI nor creates an incident. Automated
 checks mock both external providers and also exercise PostgreSQL and the production
 container; see [CI](ci.md).
 
 ## Usage and verification
 
-Each run uses at most three Responses API requests. One third of the web-tool allowance
-is split between primary and complementary discovery, and the remainder goes to
-verification (default 5 + 5 + 20). With fewer than six allowed tool calls the second pass
+The two discovery passes and the verification request share the web action allowance.
+The default of 60 actions assigns 10 to primary discovery, 10 to the gap check
+and 40 to verification. An optional fourth request can check one location using
+up to eight unused verification actions when time allows. At 30 actions the
+split is 5, 5 and 20. With fewer than six allowed tool calls the second pass
 is budget-skipped and the run is visibly partial. Empty first-pass results still trigger
 the second pass. Output limits are 4,500 tokens per discovery and 9,000–18,000 for verification.
 Run history stores provider-reported input/output tokens, observed web-tool calls,
@@ -219,7 +215,7 @@ settings routes and default scheduling are unchanged. See the [local benchmark m
 Automated tests inject synthetic Responses payloads and block external HTTP. They cover
 the independent switches, schedule and quota, overlapping calls, pausing at a paid
 boundary, malformed/refused/incomplete responses, evidence provenance, stale reports,
-duplicates, and the absence of publication or notifications. They do not establish live
+duplicates, publication gates and notification routing. They do not establish live
 model access, live source quality, or a measured per-run price.
 
 ## Local live pilot, 23 November 2026
@@ -240,8 +236,7 @@ missing usage cannot establish that it was free. Captured successful responses w
 reprocessed locally without additional provider calls. Replaying the same verification
 on a disposable archive copy left the candidate count at two, preventing two repeats.
 
-A finite local pilot was configured for three runs per day, with a cutoff on
-24 November. It requires the local process and computer to remain running. Feedback
+The local pilot was scheduled for three runs per day through 24 November 2026. Feedback
 prompt analysis was not enabled. Raw responses, databases and credentials are excluded
 from Git and CI.
 
