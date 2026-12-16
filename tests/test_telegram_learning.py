@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from alert_fixtures import paired_sources
 from mcad.api import create_app
 from mcad.candidate_alerts import create_candidate_notification, deliver_candidate_one
 from mcad.config import Settings
@@ -56,7 +57,8 @@ def test_feedback_on_alert_keeps_url_and_verifies_recipient_and_message(isolated
         session.add(Subscriber(chat_id="1234"))
         session.flush()
         if candidate_alert:
-            candidate = Candidate(title="Fictional port report", source_url=ARTICLE, origin="ai", verification_status="supported")
+            candidate = Candidate(title="Fictional port report", **paired_sources(ARTICLE),
+                                  origin="ai", verification_status="supported")
             session.add(candidate)
             create_candidate_notification(session, candidate)
         else:

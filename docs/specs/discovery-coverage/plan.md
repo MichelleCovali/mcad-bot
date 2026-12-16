@@ -76,3 +76,18 @@ Calculate deferred counts from the saved queue and outstanding draft checks.
 Do not treat unassociated evidence as an additional lead.
 
 On a candidate-limited automatic pass shorten only the next interval from the last confirmed checkpoint. Keep the saved lower boundary, ignore replays and unrelated attempts, and restore the usual horizon after a complete pair. Provider failures cannot advance the window.
+
+## Client alert rollout
+
+Run a separately audited current search inside a delayed automatic sweep. Bound
+its tools, use its own reporting interval and keep the old checkpoint independent.
+Share prioritization, deduplication and verification across the two intervals.
+Retry recent drafts while earlier dates are being recovered. Spend verification
+actions on incident evidence before optional mapping and permit necessary page
+checks even when discovery has already visited them.
+
+Queue the first supported alert inside the same transaction that refreshes a
+pending draft. Use the existing per-candidate uniqueness and subscription filters.
+Require the checked independent pair for a promoted draft and keep editorial
+alerts separate. Release through the existing PR checks and verify production
+with one explicit, single-destination Telegram test.

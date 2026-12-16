@@ -34,19 +34,31 @@ def _reviewable(candidate, private):
     return candidate.verification_status == "supported"
 
 
-def create_candidate_notification(session, candidate, review_chat_id=""):
+def _subscriber_link(candidate):
+    """Keep the one-link format, but never send a profile or relayed claim."""
+    from .editorial import telegram_corroborating_urls
+
+    pair = telegram_corroborating_urls(candidate)
+    return pair[0] if pair else None
+
+
+def create_candidate_notification(session, candidate, review_chat_id="", *, first_corroboration=False):
     """Queue an AI draft for editors, or a supported report for subscribers.
 
-    The caller owns the transaction containing the new candidate. Repeating this
+    The caller owns the transaction creating or refreshing the candidate. Repeating this
     function never creates another event, adds new recipients, or sends HTTP.
     """
     session.flush()
     if not _reviewable(candidate, bool(review_chat_id)):
         return None
-    source_url = safe_url(candidate.source_url)
+    source_url = safe_url(candidate.source_url) if review_chat_id else _subscriber_link(candidate)
     if not source_url:
         return None
     now, event_id = utcnow(), str(uuid4())
+    if not review_chat_id:
+        destinations = list(recipient_ids(session, now))
+        if first_corroboration and not destinations:
+            return None
     insert = postgres_insert if session.bind.dialect.name == "postgresql" else sqlite_insert
     payload = {"candidateId": candidate.id, "title": candidate.title,
                "sourceUrl": source_url, "verificationStatus": candidate.verification_status, "reviewRequired": True}
@@ -67,8 +79,6 @@ def create_candidate_notification(session, candidate, review_chat_id=""):
         session.execute(insert(Subscriber).values(chat_id=review_chat_id, source="review",
             active=False, subscribed_at=now, updated_at=now).on_conflict_do_nothing(index_elements=["chat_id"]))
         destinations = [review_chat_id]
-    else:
-        destinations = recipient_ids(session, event.created_at)
     for chat_id in destinations:
         session.add(CandidateDelivery(event_id=event.id, chat_id=chat_id, next_attempt_at=event.created_at))
     session.flush()
@@ -153,6 +163,12 @@ def deliver_candidate_one(factory, client, base_url="", owner=None, now=None, me
                           and subscriber.subscribed_at <= event.created_at
                           and subscriber_allowed(session, delivery.chat_id))
         reviewable = _reviewable(candidate, bool(editorial_chat))
+        payload = event.payload
+        if reviewable and not editorial_chat:
+            # Legacy alerts and retries must still have a checked pair at send time.
+            source_url = _subscriber_link(candidate)
+            reviewable = bool(source_url)
+            payload = {**payload, "sourceUrl": source_url}
         delivery.lease_until, delivery.lease_owner = None, None
         if not active or not reviewable:
             delivery.status = "cancelled"
@@ -173,7 +189,7 @@ def deliver_candidate_one(factory, client, base_url="", owner=None, now=None, me
             result = client.send_with_review(delivery.chat_id, text, markup)
         else:
             result = send_notification(client, delivery.chat_id,
-                candidate_notification_text(event.payload, base_url, message_format), "c", delivery.id)
+                candidate_notification_text(payload, base_url, message_format), "c", delivery.id)
         if result.ok:
             delivery.status, delivery.sent_at = "sent", now
             delivery.telegram_message_id, delivery.last_error = result.message_id, None

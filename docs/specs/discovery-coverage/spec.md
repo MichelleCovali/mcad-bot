@@ -157,3 +157,20 @@ backend, PostgreSQL, frontend and container checks. Use only separate test crede
 for an explicitly bounded local live check; retain missing provider usage as unknown.
 
 Repeated candidate saturation must not pin catch-up to the same full day forever. Retry a smaller continuous interval from the same checkpoint without skipping any time, adding runs or overriding the saved limits.
+
+## Fresh reporting during recovery and first corroboration alerts
+
+The requested client rollout calls for timely coverage even when an outage has
+left older days unsearched. During substantial catch-up, check the most recent
+scheduled interval with overlap alongside the historical discovery pair, within
+the saved action and run limits. Keep the recent check distinct from evidence of
+continuous coverage. Preserve exact benchmark bounds, grounded evidence, the
+backlog and the two independent origin requirement. Give new reports a chance
+to be verified before an old backlog consumes all available capacity.
+
+An existing new-incident AI draft can first acquire independent confirmation on
+a follow-up or a source refresh. Alert eligible subscribers once at that point,
+when there is a checked pair of independent supporting origins. Send an incident
+source link. Preserve opt-in, private review routing, duplicate suppression,
+human publication, and the exclusion of conflicting reports, updates and imports.
+No automatic reactivation or retrospective broadcast is authorized.

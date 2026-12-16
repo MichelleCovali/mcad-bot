@@ -1126,6 +1126,7 @@ def _known_development(session, summary, update_key, prior_facts, existing):
 
 def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), review_chat_id="",
              final_coverage=None, pending_snapshots=None, finish=True, error=None, finalize_batch=None):
+    from .candidate_alerts import create_candidate_notification
     from .research_followups import _manual, _snapshot, persist_followup
 
     pending_snapshots = dict(pending_snapshots) if pending_snapshots is not None else None
@@ -1169,6 +1170,18 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
             proposal.get("evidence", {}).get("materialUpdate") for proposal in proposals) else ([], {})
         created, refreshed, stale_followups, protected_evidence = 0, 0, 0, []
         ambiguous = set()
+        previous_status = {candidate.id: candidate.verification_status for candidate in candidates}
+
+        def record_refresh(candidate_id):
+            current = session.get(Candidate, candidate_id)
+            # Only a new transition in this transaction can trigger an alert.
+            # A configured review chat already owns the original draft.
+            if (not review_chat_id and previous_status.get(candidate_id) == "needs_review"
+                    and current.verification_status == "supported"):
+                create_candidate_notification(session, current, first_corroboration=True)
+            previous_status[candidate_id] = current.verification_status
+            if pending_snapshots is not None:
+                pending_snapshots[candidate_id] = _snapshot(current)
 
         def retain_collision(position, proposal, reason):
             evidence = proposal["evidence"]
@@ -1186,16 +1199,14 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
                 if followup == "updated":
                     existing_urls.update(_url_identity(url) for url in proposal["proposed_fields"].get("referenceUrls", []))
                     identities.add((_identity(proposal["title"]), proposal["proposed_fields"].get("year")))
-                    if pending_snapshots is not None:
-                        current = session.get(Candidate, proposal["_followupCandidateId"])
-                        pending_snapshots[current.id] = _snapshot(current)
+                    record_refresh(proposal["_followupCandidateId"])
                 continue
             from .research_updates import refresh_pending_sources
             refreshed_source, pending_id = refresh_pending_sources(session, proposal, run_id, utcnow(), pending_snapshots)
             if refreshed_source != "not_match":
                 refreshed += refreshed_source == "updated"
-                if refreshed_source == "updated" and pending_snapshots is not None:
-                    pending_snapshots[pending_id] = _snapshot(session.get(Candidate, pending_id))
+                if refreshed_source == "updated":
+                    record_refresh(pending_id)
                 if refreshed_source == "protected":
                     if pending_id is None:
                         retain_collision(position, proposal, "Multiple pending reports match this evidence.")
@@ -1278,11 +1289,8 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
             candidate = Candidate(**proposal)
             session.add(candidate)
             session.flush()
-            from .candidate_alerts import create_candidate_notification
-            if review_chat_id:
-                create_candidate_notification(session, candidate, review_chat_id=review_chat_id)
-            else:
-                create_candidate_notification(session, candidate)
+            previous_status[candidate.id] = candidate.verification_status
+            create_candidate_notification(session, candidate, review_chat_id=review_chat_id)
             identities.add(identity)
             existing_urls.update(urls)
             source_sets.append(urls)

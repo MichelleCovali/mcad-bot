@@ -15,9 +15,8 @@ checks. Browser checks covered keyboard navigation, validation, previewing the
 audience, saving, reloading and layouts from 320 to 1380 pixels wide. All local
 notification tests used synthetic clients. No live alert was sent.
 
-## Operations
+## Release checks
 
-The requested personal ID was added to the production list in open mode. A
-readback confirmed membership and an existing active subscription. The other
-subscriptions were left unchanged. Personal IDs are confined to operational
-storage. The sidebar and enforcement changes require a separate release.
+Verify the stored open-mode access policy and active subscriptions after deployment.
+Keep personal IDs out of Git and test fixtures. Record the authorized single-chat
+connection test separately from automated incident delivery.

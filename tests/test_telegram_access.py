@@ -8,6 +8,7 @@ import requests
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 
+from alert_fixtures import paired_sources
 from mcad.api import create_app
 from mcad.candidate_alerts import create_candidate_notification, deliver_candidate_one
 from mcad.config import Settings
@@ -85,7 +86,7 @@ def queue_alerts(factory):
     with factory.begin() as session:
         upsert_incident(session, {"title": "Fictional port incident",
                                   "sourceUrl": "https://example.test/incident"}, notify=True)
-        draft = Candidate(title="Fictional shipping report", source_url="https://example.test/draft",
+        draft = Candidate(title="Fictional shipping report", **paired_sources("https://example.test/draft"),
                           origin="ai", verification_status="supported")
         session.add(draft)
         assert create_candidate_notification(session, draft)
@@ -242,7 +243,7 @@ def test_approval_delivers_only_to_eligible_people_who_missed_the_draft(client, 
     command(factory, 1, "/subscribe")
     save(client, [PERSON])
     with factory.begin() as session:
-        draft = Candidate(title="Fictional port outage", source_url="https://example.test/report",
+        draft = Candidate(title="Fictional port outage", **paired_sources("https://example.test/report"),
                           origin="ai", verification_status="supported")
         session.add(draft)
         create_candidate_notification(session, draft)
