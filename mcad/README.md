@@ -13,6 +13,7 @@ It does not run the legacy `bot.py` or `commands.py` loops.
 | `PUBLIC_BASE_URL` | Public HTTPS site URL used in `/map` and notification deep links. |
 | `TELEGRAM_BOT_TOKEN` | Optional existing bot token. When absent, no Telegram network requests run. |
 | `TELEGRAM_CHAT_ID` | Optional explicitly configured initial recipient. Startup never reverses an existing unsubscribe. |
+| `TELEGRAM_REVIEW_LISTED_USERS` | Defaults to `false`. When enabled, grants publication rights to active private subscribers explicitly listed in Telegram settings. Takes precedence over a fixed review chat. |
 | `TELEGRAM_MESSAGE_FORMAT` | Defaults to `link`, preserving the old bot's URL-only alerts. `rich` explicitly opts into title/context/map text; command replies are unchanged. |
 | `ENABLE_BACKGROUND_WORKERS` | Defaults to `true`. Set `false` for isolated local/API testing. |
 | `ENABLE_FEED_POLLING` | Defaults to `true`; fetches candidates every 15 minutes while workers are enabled. |
@@ -112,20 +113,42 @@ RSS filtering creates candidates, never map incidents. The first poll marks a
 baseline; neither baseline nor subsequent feed collection sends notifications
 or automatically geocodes/approves a report.
 
-New AI candidates assessed as `supported` create a separate transactional review
-outbox for existing subscribers. Uncertain, contradicted, potentially duplicate
-and already-known reports stay silent. Review alerts preserve the URL-only
-default; rich alerts explicitly require human review. Retry and opt-out state
-survive restarts. When a candidate is published, recipients who already received
-its review alert are excluded from the publication alert. Other eligible
-subscribers still receive publication; obsolete pending review deliveries cancel.
-Delivery and approval lock the same candidate to coordinate this transition.
+With no editorial destination, a supported AI report can produce a subscriber
+research alert after two independent sources have been checked. Other drafts
+remain in the web queue. A configured private editorial destination receives
+drafts for review, including uncertain reports. Subscribers who did not receive
+the review message receive a publication alert after the reviewer approves.
+Delivery and approval lock the same candidate to prevent duplicate alerts.
 
-Private `/subscribe` opts into future verified publication events;
-`/unsubscribe` stops delivery. `/start` and `/help` explain commands. `/latest`
-reads the newest published database record; `/map` opens the hosted map. The
-polling offset and processed update IDs survive restarts. A command replay does
-not repeat its effects or reply.
+### Private editorial cards
+
+Enable `TELEGRAM_REVIEW_LISTED_USERS` only after reviewing every listed ID.
+The **Telegram** settings page shows the publication audience separately from
+the editors. Confirm new publishing rights before saving. Every listed editor
+must also send `/subscribe` in a private chat. Leaving subscriber access open
+allows anyone to subscribe to publications. It grants no review rights on its
+own. Removing an editor from the list revokes their private access. With no
+active editors, drafts remain in MCAD and no private card goes to subscribers.
+
+**Accept** creates a published incident using the same review service as the
+site. **Apply update** updates an eligible existing record. A locked action
+explains what still needs checking. The first independent corroboration of a
+previously uncertain report can replace the original locked card. **Reject**
+asks the editor to reply to the card with `/reject` and a reason. The bot checks
+the current permissions, chat, message, delivery, draft content and decision
+state. Use the web review queue when a draft changes or needs reconciliation.
+No previous messages are automatically replayed on deployment.
+
+### Private menu
+
+Send `/menu` to open the keyboard. Use `/latest`, `/map`, `/id`, `/subscribe`,
+`/unsubscribe` and `/help` for direct access. **Send missed events** or
+`/missed` asks for one public HTTP or HTTPS article link within 15 minutes.
+Use `/cancel` to stop. Migration 14 stores the link, sender, update and message
+identifiers and submission time in `telegram_missed_events`. Canonical duplicates
+from the same sender are ignored. The service never fetches these links or
+passes them to AI. A submission cannot create a draft, alert or publication.
+Polling offsets and processed update IDs survive restarts.
 
 Publication and its outbox event commit atomically. Deliveries are unique per
 event/recipient and snapshot currently active subscribers; subscription never

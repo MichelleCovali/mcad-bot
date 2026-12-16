@@ -1193,10 +1193,14 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
         def record_refresh(candidate_id):
             current = session.get(Candidate, candidate_id)
             # Only a new transition in this transaction can trigger an alert.
-            # A configured review chat already owns the original draft.
-            if (not review_chat_id and previous_status.get(candidate_id) == "needs_review"
+            if (previous_status.get(candidate_id) == "needs_review"
                     and current.verification_status == "supported"):
-                create_candidate_notification(session, current, first_corroboration=True)
+                from .telegram_access import LISTED_REVIEWERS
+                if review_chat_id == LISTED_REVIEWERS:
+                    from .candidate_alerts import refresh_listed_review
+                    refresh_listed_review(session, current)
+                elif not review_chat_id:
+                    create_candidate_notification(session, current, first_corroboration=True)
             previous_status[candidate_id] = current.verification_status
             if pending_snapshots is not None:
                 pending_snapshots[candidate_id] = _snapshot(current)
@@ -1703,7 +1707,7 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
         context = _context(factory)
         from .research_updates import pending_snapshots as capture_pending_snapshots, pending_evidence_context
         pending_before_research = capture_pending_snapshots(factory)
-        review_chat_id = getattr(settings, "telegram_review_chat_id", "") if getattr(settings, "telegram_review_enabled", False) else ""
+        review_chat_id = getattr(settings, "telegram_review_destination", "")
         checkpoint = max(window_start, min(now, automatic["checkpoint"])) if automatic["checkpoint"] and not exact_window else window_start
         found, pass_leads, discovery_urls, successful_passes = [], [], set(), 0
         current_found = []

@@ -6,7 +6,18 @@ export function isTelegramUserId(id) {
   return typeof id === "string" && /^[1-9][0-9]{0,15}$/.test(id) && Number(id) <= 4503599627370495;
 }
 
-export function TelegramAccess({ access, activeSubscribers, client, onSaved, onReload }) {
+export function telegramEditorPreview(access, ids) {
+  const saved = new Set(access.allowedUserIds);
+  const subscribers = new Set(access.subscribedChatIds);
+  const listed = new Set(ids.filter(isTelegramUserId));
+  return {
+    active: [...listed].filter(id => subscribers.has(id)).length,
+    added: [...listed].filter(id => !saved.has(id)),
+    removed: [...saved].filter(id => !listed.has(id)),
+  };
+}
+
+export function TelegramAccess({ access, activeSubscribers, reviewListedUsers = false, reviewConfigured, client, onSaved, onReload }) {
   const [restricted, setRestricted] = useState(access.restricted);
   const [ids, setIds] = useState(access.allowedUserIds);
   const [input, setInput] = useState("");
@@ -14,6 +25,7 @@ export function TelegramAccess({ access, activeSubscribers, client, onSaved, onR
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
 
   const allowed = new Set(ids);
   const subscribers = new Set(access.subscribedChatIds);
@@ -21,6 +33,9 @@ export function TelegramAccess({ access, activeSubscribers, client, onSaved, onR
   const eligible = restricted ? ids.filter(id => subscribers.has(id)).length : activeSubscribers;
   const changed = restricted !== access.restricted || ids.length !== access.allowedUserIds.length
     || access.allowedUserIds.some(id => !allowed.has(id));
+  const editors = reviewListedUsers ? telegramEditorPreview(access, ids) : null;
+  const needsConfirmation = editors?.added.length > 0;
+  const canSave = changed && !busy && !stale && !input.trim() && (!needsConfirmation || confirmed);
   const full = ids.length >= MAX_USERS;
   const pendingId = input.trim();
   const invalid = !pendingId ? "" : !isTelegramUserId(pendingId)
@@ -30,6 +45,7 @@ export function TelegramAccess({ access, activeSubscribers, client, onSaved, onR
   function edit() {
     setError("");
     setSaved(false);
+    setConfirmed(false);
   }
 
   function add(id) {
@@ -40,11 +56,12 @@ export function TelegramAccess({ access, activeSubscribers, client, onSaved, onR
   }
 
   async function save() {
-    if (busy || stale || !changed || pendingId) return;
+    if (!canSave) return;
     edit();
     setBusy(true);
     try {
-      const updated = await client.saveTelegramAccess({ restricted, allowedUserIds: ids, revision: access.revision });
+      const updated = await client.saveTelegramAccess({ restricted, allowedUserIds: ids, revision: access.revision,
+        confirmEditors: needsConfirmation && confirmed });
       setRestricted(updated.restricted);
       setIds(updated.allowedUserIds);
       onSaved(updated);
@@ -57,7 +74,7 @@ export function TelegramAccess({ access, activeSubscribers, client, onSaved, onR
 
   return <section className="workspace-card telegram-section telegram-access" aria-labelledby="telegram-access-heading">
     <div className="telegram-row">
-      <h2 id="telegram-access-heading">Subscriber access</h2>
+      <h2 id="telegram-access-heading">{editors ? "Editors and subscribers" : "Subscriber access"}</h2>
       <span className="workspace-muted">{changed ? "Unsaved changes" : "Saved settings"}</span>
     </div>
     <fieldset disabled={busy || stale}>
@@ -66,35 +83,41 @@ export function TelegramAccess({ access, activeSubscribers, client, onSaved, onR
           edit();
           setRestricted(event.target.checked);
         }} />
-        Only send alerts to allowed user IDs
+        {editors ? "Limit publication alerts to listed users" : "Only send alerts to allowed user IDs"}
       </label>
       <div className={`status-callout ${restricted && !eligible ? "is-warning" : "is-neutral"}`} role="status">
         <div>
-          <strong>{changed ? "After saving" : "Current access"} · {restricted ? "Restricted" : "Open"} · {eligible} of {activeSubscribers} eligible</strong>
-          <p>{!restricted ? "Anyone can subscribe. You can prepare a list before turning on restrictions."
+          <strong>{changed ? "After saving" : "Current access"} · {restricted ? "Restricted" : "Open"} · {eligible} of {activeSubscribers} eligible{editors && " for publication alerts"}</strong>
+          {editors && <p>{reviewConfigured
+            ? <><strong>{editors.active} active {editors.active === 1 ? "editor" : "editors"}</strong> · Only listed users who subscribe in a private chat can review drafts.</>
+            : <><strong>Telegram review unavailable</strong> · {editors.active} listed {editors.active === 1 ? "subscriber" : "subscribers"} will qualify when review is enabled.</>}</p>}
+          <p>{!restricted ? (editors ? "Anyone can subscribe. Unlisted subscribers receive only published incidents." : "Anyone can subscribe. You can prepare a list before turning on restrictions.")
             : !eligible ? "No current subscribers will receive alerts. An empty list pauses all subscriber alerts."
               : "Only listed subscribers can receive alerts. Groups and channels are excluded."}</p>
         </div>
       </div>
+      {editors && <p id="telegram-editor-rights" className="admin-help">
+        <strong>Editors can publish incidents.</strong> Once subscribed, listed users can accept or reject drafts even in open mode. Accept publishes an eligible report.
+      </p>}
       <p className="admin-help">Users can find their number with <code>/id</code> in a private chat, then use <code>/subscribe</code> or <code>/unsubscribe</code>.</p>
       <form className="workspace-inline-form" onSubmit={event => { event.preventDefault(); add(pendingId); }}>
-        <label>Telegram user ID
+        <label>{editors ? "Editor’s Telegram user ID" : "Telegram user ID"}
           <input type="text" inputMode="numeric" placeholder="Enter a numeric ID" autoComplete="off" disabled={full && !pendingId}
-            value={input} aria-invalid={Boolean(invalid)} aria-describedby="telegram-id-note"
+            value={input} aria-invalid={Boolean(invalid)} aria-describedby={editors ? "telegram-editor-rights telegram-id-note" : "telegram-id-note"}
             onChange={event => { edit(); setInput(event.target.value); }} />
         </label>
-        <button type="submit" className="secondary-action" disabled={full || !pendingId || Boolean(invalid)}>Add ID</button>
+        <button type="submit" className="secondary-action" disabled={full || !pendingId || Boolean(invalid)}>{editors ? "Add editor" : "Add ID"}</button>
       </form>
       <p id="telegram-id-note" className="workspace-muted" role="status">
         {full ? "The list is full. Remove an ID before adding another." : invalid || (pendingId ? "Add this ID or clear the field before saving." : "")}
       </p>
       <div className="telegram-lists">
         <div>
-          <h4>Allowed IDs · {ids.length} of {MAX_USERS}</h4>
+          <h4>{editors ? "Editor IDs" : "Allowed IDs"} · {ids.length} of {MAX_USERS}</h4>
           {ids.length === 0 ? <p className="workspace-muted">Add a user ID or choose an existing subscriber.</p> :
-            <ul aria-label="Allowed user IDs">{ids.map(id => <li className="telegram-row" key={id}>
-              <span><code>{id}</code><small>{subscribers.has(id) ? "Subscribed" : "Not subscribed"}</small></span>
-              <button type="button" className="secondary-action tertiary-action" aria-label={`Remove ${id}`}
+            <ul aria-label={editors ? "Editor IDs" : "Allowed user IDs"}>{ids.map(id => <li className="telegram-row" key={id}>
+              <span><code>{id}</code><small>{editors?.added.includes(id) && "New · "}{subscribers.has(id) ? "Subscribed" : "Not subscribed"}</small></span>
+              <button type="button" className="secondary-action tertiary-action" aria-label={`Remove ${editors ? "editor " : ""}${id}`}
                 onClick={() => { edit(); setIds(ids.filter(item => item !== id)); }}>Remove</button>
             </li>)}</ul>}
         </div>
@@ -105,21 +128,31 @@ export function TelegramAccess({ access, activeSubscribers, client, onSaved, onR
               <code>{id}</code>
               {isTelegramUserId(id)
                 ? <button type="button" className="secondary-action tertiary-action" disabled={full}
-                    aria-label={`Add subscriber ${id}`} onClick={() => add(id)}>Add to list</button>
+                    aria-label={editors ? `Add editor ${id}` : `Add subscriber ${id}`} onClick={() => add(id)}>{editors ? "Add editor" : "Add to list"}</button>
                 : <small>Personal IDs only</small>}
             </li>)}</ul>}
         </div>
       </div>
+      {needsConfirmation && <label className="monitor-toggle telegram-switch">
+        <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+        I authorise {editors.added.length === 1 ? "this new editor" : `these ${editors.added.length} new editors`} to publish eligible incidents once subscribed.
+      </label>}
     </fieldset>
-    <p className="admin-help">{restricted && changed && access.subscribedChatIds.some(id => !allowed.has(id) && (!access.restricted || access.allowedUserIds.includes(id)))
-        ? "Saving will cancel unsent alerts for excluded subscribers. Their subscriptions will stay on file."
-        : "Adding an ID does not subscribe the user or grant review permissions."}</p>
+    {editors && <p className="admin-help">
+      {editors.removed.length > 0
+        ? <strong>Saving revokes review rights for {editors.removed.length} removed {editors.removed.length === 1 ? "ID" : "IDs"}. </strong>
+        : "Removing an ID revokes review rights. "}
+      Saving keeps subscriptions unchanged and sends no past alerts.
+    </p>}
+    {restricted && changed && access.subscribedChatIds.some(id => !allowed.has(id) && (!access.restricted || access.allowedUserIds.includes(id)))
+      ? <p className="admin-help">Saving will cancel unsent alerts for excluded subscribers. Their subscriptions will stay on file.</p>
+      : !editors && <p className="admin-help">Adding an ID does not subscribe the user or grant review permissions.</p>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {stale && <p className="inline-error" role="alert">Another administrator changed access. Reload the latest list and reapply your changes.</p>}
     {saved && <p className="success-message" role="status">Telegram access saved.</p>}
     <div className="admin-actions">
-      <button type="button" className="primary-action" disabled={busy || stale || !changed || Boolean(pendingId)} onClick={save}>
-        {busy ? "Saving…" : "Save access"}
+      <button type="button" className="primary-action" disabled={!canSave} onClick={save}>
+        {busy ? "Saving…" : needsConfirmation ? "Save editor access" : "Save access"}
       </button>
       <button type="button" className="secondary-action" disabled={busy} onClick={onReload}>
         {stale || changed || pendingId ? "Discard edits and reload" : "Refresh subscribers"}
@@ -233,16 +266,20 @@ export function TelegramSettings({ client }) {
       </section>
       <div className="telegram-layout">
         {status.access ? <TelegramAccess access={status.access} activeSubscribers={status.activeSubscribers} client={client}
-          onSaved={saved} onReload={reload} />
+          reviewListedUsers={status.reviewListedUsers} reviewConfigured={status.reviewConfigured} onSaved={saved} onReload={reload} />
           : <p className="workspace-card workspace-muted">Access settings are unavailable on this server.</p>}
         <div className="workspace-stack telegram-tools">
           {status.deliveryHistory && <DeliveryHistory history={status.deliveryHistory} />}
           <section className="workspace-card telegram-section">
             <h2>Editorial review</h2>
             <span className={`status-badge ${status.reviewConfigured ? "is-success" : "is-neutral"}`}>
-              {status.reviewConfigured ? "Private chat enabled" : "Web review only"}
+              {status.reviewConfigured ? (status.reviewListedUsers ? "Listed editors" : "Private chat enabled") : "Web review only"}
             </span>
-            <p className="admin-help">{status.reviewConfigured
+            <p className="admin-help">{status.reviewListedUsers
+              ? (status.reviewConfigured
+                ? "Each subscribed editor receives new drafts in a private chat. Publication requires two independent sources. Editors can explain a rejection with /reject."
+                : "Listed editors need an active bot, background workers and polling to review drafts in private chats. Check the server settings.")
+              : status.reviewConfigured
               ? "Drafts go to the private review chat. Authorized editors can approve supported reports or explain a rejection."
               : "Editors review drafts in the web queue. Eligible subscribers may receive early alerts for supported new reports."}</p>
           </section>

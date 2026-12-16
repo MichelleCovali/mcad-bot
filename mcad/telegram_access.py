@@ -1,4 +1,4 @@
-"""Access to subscriber alerts is separate from opt-in and editorial privileges."""
+"""Subscriber policy and explicitly enabled private editorial access."""
 import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -9,6 +9,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from .models import CandidateDelivery, CandidateNotification, Delivery, Subscriber, WorkerState
 
 
+# A routing marker, never passed to Telegram as a chat ID.
+LISTED_REVIEWERS = "listed_private_reviewers"
 POLICY_KEY = "telegram_subscriber_access"
 MAX_USER_ID = (1 << 52) - 1
 
@@ -57,6 +59,18 @@ def subscriber_allowed(session, chat_id):
     return _policy(session).allows(chat_id)
 
 
+def listed_reviewer(session, chat_id):
+    # Open subscription mode never confers approval rights by itself.
+    subscriber = session.get(Subscriber, chat_id)
+    return bool(subscriber and subscriber.active and chat_id in _policy(session).allowedUserIds)
+
+
+def listed_recipients(session, created_at):
+    return session.scalars(select(Subscriber.chat_id).where(
+        Subscriber.active.is_(True), Subscriber.subscribed_at <= created_at,
+        Subscriber.chat_id.in_(_policy(session).allowedUserIds)).order_by(Subscriber.chat_id))
+
+
 def recipient_ids(session, created_at):
     """Take a snapshot of eligible subscribers for a new alert."""
     policy = _policy(session)
@@ -81,6 +95,14 @@ def save_access(session, proposal):
     value = proposal.model_dump()
     value["revision"] += 1
     session.execute(update(WorkerState).where(WorkerState.name == POLICY_KEY).values(value=value))
+    if set(current.allowedUserIds) - set(proposal.allowedUserIds):
+        listed = select(CandidateNotification.id).where(
+            CandidateNotification.payload["reviewChatId"].as_string() == LISTED_REVIEWERS)
+        session.execute(update(CandidateDelivery).where(
+            CandidateDelivery.status.in_(("pending", "retry", "sending")),
+            CandidateDelivery.event_id.in_(listed), CandidateDelivery.chat_id.not_in(proposal.allowedUserIds)
+        ).values(status="cancelled", last_error="access_revoked", lease_owner=None, lease_until=None)
+          .execution_options(synchronize_session=False))
     if proposal.restricted:
         # Keep subscription consent intact. Permanently discard queued messages
         # for removed recipients so that restoring access cannot replay them.

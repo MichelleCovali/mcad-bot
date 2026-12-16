@@ -79,6 +79,9 @@ test("Telegram access sends only the edited policy and revision, separately from
   ]);
   assert.deepEqual(JSON.parse(calls[0].body), policy);
   assert.equal(calls[1].body, undefined);
+  await client.saveTelegramAccess({ ...policy, confirmEditors: true });
+  assert.equal(calls[2].url, "/api/admin/telegram/access?confirmEditors=true");
+  assert.deepEqual(JSON.parse(calls[2].body), policy);
   assert.ok(calls.every(x => x.credentials === "same-origin" && x.headers["X-MCAD-Request"] === "1"));
 });
 

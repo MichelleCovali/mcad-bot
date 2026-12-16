@@ -1,4 +1,4 @@
-"""Moderate the specific draft delivered to the configured Telegram review chat."""
+"""Moderate only the exact draft shown to an authorized Telegram reviewer."""
 import re
 import secrets
 from datetime import datetime, timedelta
@@ -8,13 +8,15 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from .models import Candidate, CandidateDelivery, CandidateNotification, WorkerState, utcnow
+from .research_followups import _snapshot
 from .service import safe_url
+from .telegram_access import LISTED_REVIEWERS, listed_reviewer
 from .telegram_feedback import CallbackAnswer
 
 
 REVIEW_CALLBACK_PREFIX = "mcad:review:"
 REVIEW_CALLBACK = re.compile(
-    r"mcad:review:([0-9a-f-]{36}):(accept|update|reject|classify|cv|cm|[vm][a-z]|save:[A-Za-z0-9_-]{8}|cancel)\Z"
+    r"mcad:review:([0-9a-f-]{36}):(accept|update|locked|reject|classify|cv|cm|[vm][a-z]|save:[A-Za-z0-9_-]{8}|cancel)\Z"
 )
 MAX_SOURCE_LINK_UNITS = 800
 
@@ -66,13 +68,47 @@ def _fits_source_link(url):
 def _visible_corroboration(candidate):
     from .editorial import telegram_corroborating_urls
 
+    if _needs_relationship_review(candidate) or candidate.baseline:
+        return ()
     return telegram_corroborating_urls(candidate, url_filter=_fits_source_link)
+
+
+def _needs_relationship_review(candidate):
+    evidence = candidate.evidence or {}
+    target = evidence.get("suggestedIncidentId")
+    return (candidate.relationship_type == "possible_duplicate"
+            or bool(target) != bool(evidence.get("materialUpdate"))
+            or (candidate.relationship_type == "possible_update" and not target)
+            or (candidate.related_incident_id is not None and candidate.related_incident_id != target))
+
+
+def _locked_reason(candidate):
+    if _needs_relationship_review(candidate):
+        return "Review the match with the existing incident in MCAD before publishing."
+    if candidate.verification_status == "contradicted":
+        return "Resolve conflicting reports in MCAD and confirm two independent sources before publishing."
+    return "Confirm the sources in the web review queue. Publication requires two checked, independent sources."
+
+
+def remember_review(event, delivery_id, candidate):
+    """Keep a digest per delivered card. Other editors may still see an older version."""
+    snapshots = event.payload.get("reviewSnapshots", {})
+    event.payload = {**event.payload, "reviewSnapshots": {**snapshots, delivery_id: _snapshot(candidate)}}
+
+
+def _stale_review(event, delivery_id, candidate):
+    snapshots = event.payload.get("reviewSnapshots")
+    if snapshots is None:
+        # Older single-chat cards predate snapshots. Listed cards never do.
+        return event.payload.get("reviewChatId") == LISTED_REVIEWERS
+    return snapshots.get(delivery_id) != _snapshot(candidate)
 
 
 def _classification_available(candidate):
     evidence = candidate.evidence or {}
     return (candidate.status == "pending" and candidate.origin == "ai"
             and candidate.verification_status == "supported" and not candidate.baseline
+            and not _needs_relationship_review(candidate)
             and not evidence.get("suggestedIncidentId") and not evidence.get("materialUpdate"))
 
 
@@ -98,7 +134,7 @@ def review_notification(candidate, delivery_id, base_url="", incident_title=None
     target = evidence.get("suggestedIncidentId")
     title = _display(candidate.title, 270)
     description = _display(update.get("summary") or fields.get("summary") or candidate.summary, 1050)
-    lines = ["MCAD · Incident update for review" if target else "MCAD · Incident for review", "", title]
+    lines = ["MCAD  ·  Incident update" if target else "MCAD  ·  Incident review", "", title]
     if target:
         lines.append(f"Existing incident: {_display(incident_title or evidence.get('suggestedIncidentTitle') or target, 170)}")
     if description:
@@ -107,20 +143,24 @@ def review_notification(candidate, delivery_id, base_url="", incident_title=None
     pair = _visible_corroboration(candidate)
     urls = pair or tuple(_source_lines(sources or [candidate.source_url]))
     if urls:
-        lines.extend(["", "Sources", *urls])
+        lines.extend(["", "Independent sources" if pair else "Available sources", *urls])
     # The bounded title, summary and two complete links fit in one message.
     text = "\n".join(lines)
     if pair:
-        text += "\n\nCheck both independent sources and the description before accepting."
+        text += ("\n\nCheck both sources before updating the existing record." if target else
+                 "\n\nCheck both sources before accepting. Accept publishes this incident in MCAD.")
     else:
-        text += "\n\nFurther verification required. Confirm the independent sources and incident match in MCAD before accepting."
+        text += "\n\nFurther verification required. " + _locked_reason(candidate)
 
-    actions = []
     if pair:
         action, caption = ("update", "Apply update") if target else ("accept", "Accept")
-        actions.append({"text": caption, "callback_data": f"{REVIEW_CALLBACK_PREFIX}{delivery_id}:{action}"})
-    actions.append({"text": "Reject", "callback_data": f"{REVIEW_CALLBACK_PREFIX}{delivery_id}:reject"})
-    rows = [actions]
+    else:
+        action, caption = "locked", "🔒 Accept"
+    positive = {"text": caption, "callback_data": f"{REVIEW_CALLBACK_PREFIX}{delivery_id}:{action}"}
+    if pair:
+        positive["style"] = "success"
+    rows = [[positive, {"text": "Reject", "style": "danger",
+                        "callback_data": f"{REVIEW_CALLBACK_PREFIX}{delivery_id}:reject"}]]
     if classification_enabled and _classification_available(candidate):
         rows.append([{"text": "Correct classification",
                       "callback_data": f"{REVIEW_CALLBACK_PREFIX}{delivery_id}:classify"}])
@@ -143,26 +183,40 @@ def _review_chat(settings, message, actor):
     chat = message.get("chat") or {}
     chat_id = _telegram_id(chat.get("id"))
     user_id = _telegram_id(actor.get("id"), positive=True)
+    if not chat_id or not user_id or actor.get("is_bot"):
+        return None
+    if settings.telegram_review_listed_users:
+        return chat_id if chat.get("type") == "private" and chat_id == user_id else None
     if (chat_id != settings.telegram_review_chat_id or chat.get("type") not in {"private", "group", "supergroup"}
-            or not user_id or actor.get("is_bot") or user_id not in settings.telegram_reviewer_ids):
+            or user_id not in settings.telegram_reviewer_ids):
         return None
     if chat["type"] == "private" and chat_id != user_id:
         return None
     return chat_id
 
 
-def _candidate_from_message(session, chat_id, message_id, delivery_id=None):
-    query = select(CandidateNotification).join(CandidateDelivery).where(
+def _review_from_message(session, settings, chat_id, message_id, delivery_id=None):
+    route = LISTED_REVIEWERS if settings.telegram_review_listed_users else chat_id
+    query = select(CandidateNotification, CandidateDelivery.id).join(CandidateDelivery).where(
         CandidateDelivery.chat_id == chat_id,
         CandidateDelivery.telegram_message_id == message_id,
         CandidateDelivery.status == "sent",
     )
     if delivery_id:
         query = query.where(CandidateDelivery.id == delivery_id)
-    event = session.scalar(query)
-    if not event or event.payload.get("reviewChatId") != chat_id:
+    # Lock before reading the current delivery. A newly corroborated report can
+    # replace a previously locked card with a different Telegram message ID.
+    candidate_id = query.with_only_columns(CandidateNotification.candidate_id).limit(1).scalar_subquery()
+    candidate = session.scalar(select(Candidate).where(Candidate.id == candidate_id).with_for_update())
+    if not candidate or (settings.telegram_review_listed_users and not listed_reviewer(session, chat_id)):
         return None
-    return session.get(Candidate, event.candidate_id)
+    rows = session.execute(query.limit(2)).all()
+    if len(rows) != 1:
+        return None
+    event, delivered_id = rows[0]
+    if event.payload.get("reviewChatId") != route or event.candidate_id != candidate.id:
+        return None
+    return candidate, event, delivered_id
 
 
 def record_review_callback(session, callback, settings):
@@ -177,11 +231,17 @@ def record_review_callback(session, callback, settings):
     if not (match and chat_id and message_id):
         return unavailable
     delivery_id, action = match.groups()
-    candidate = _candidate_from_message(session, chat_id, message_id, delivery_id)
-    if not candidate:
+    review = _review_from_message(session, settings, chat_id, message_id, delivery_id)
+    if not review:
         return unavailable
+    candidate, event, delivery_id = review
     if candidate.status != "pending":
-        return CallbackAnswer(query_id, "This draft has already been reviewed.")
+        return _menu_reply(query_id, chat_id, message_id, "This draft has already been reviewed.", {"inline_keyboard": []})
+    if _stale_review(event, delivery_id, candidate):
+        return _menu_reply(query_id, chat_id, message_id,
+            "This draft changed. Review the latest version in MCAD.", {"inline_keyboard": []})
+    if action == "locked":
+        return CallbackAnswer(query_id, _locked_reason(candidate))
     if action not in {"accept", "update", "reject"}:
         if not getattr(settings, "enable_telegram_classification_actions", False) or not _classification_available(candidate):
             return unavailable
@@ -260,6 +320,7 @@ def record_review_callback(session, callback, settings):
                             "reviewerTelegramId": reviewer_id, "reviewedAt": utcnow().isoformat() + "Z"})
             evidence["classificationReviews"] = history
             candidate.evidence = evidence
+            remember_review(event, delivery_id, candidate)
             session.delete(state)
             markup = review_notification(candidate, delivery_id, settings.public_base_url,
                 classification_enabled=True)[1]
@@ -267,7 +328,7 @@ def record_review_callback(session, callback, settings):
                 "Classification saved. Report still pending; nothing published.", markup)
         return unavailable
     if action == "reject":
-        return CallbackAnswer(query_id, "Reply to this message with /reject followed by your explanation, for example /reject The report describes a drill, not an outage.")
+        return CallbackAnswer(query_id, "Reply to the report with /reject and a reason. Example\n/reject The article describes a drill. No outage occurred.")
 
     from .editorial import approve_candidate
 
@@ -275,7 +336,7 @@ def record_review_callback(session, callback, settings):
     if (action == "update") != bool(target):
         return CallbackAnswer(query_id, "The suggested action changed. Open the draft in MCAD.")
     if not _visible_corroboration(candidate):
-        return CallbackAnswer(query_id, "Confirm the sources and incident in the web review queue before publishing.")
+        return CallbackAnswer(query_id, _locked_reason(candidate))
     payload = {"updateIncidentId": target} if target else {}
     try:
         with session.begin_nested():
@@ -286,7 +347,8 @@ def record_review_callback(session, callback, settings):
         return CallbackAnswer(query_id, str(error.detail))
     except ValueError:
         return CallbackAnswer(query_id, "The draft needs editing before publication. Open it in MCAD.")
-    return CallbackAnswer(query_id, "Existing incident updated." if target else "Incident published.")
+    return _menu_reply(query_id, chat_id, message_id,
+        "Existing incident updated." if target else "Incident published.", {"inline_keyboard": []})
 
 
 def record_rejection(session, message, settings):
@@ -295,11 +357,14 @@ def record_rejection(session, message, settings):
     message_id = _telegram_id(replied_to.get("message_id"), positive=True)
     if not (chat_id and message_id):
         return None
-    candidate = _candidate_from_message(session, chat_id, message_id)
-    if not candidate:
+    review = _review_from_message(session, settings, chat_id, message_id)
+    if not review:
         return None
+    candidate, event, delivery_id = review
     if candidate.status != "pending":
         return chat_id, "This draft has already been reviewed."
+    if _stale_review(event, delivery_id, candidate):
+        return chat_id, "This draft changed. Review the latest version in MCAD before rejecting it."
     parts = message["text"].split(maxsplit=1)
     notes = "".join(character for character in parts[1] if character in "\n\t" or ord(character) >= 32).strip() if len(parts) == 2 else ""
     if not notes:

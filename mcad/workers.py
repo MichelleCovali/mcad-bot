@@ -19,6 +19,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from .models import Candidate, Delivery, Incident, OutboxEvent, ProcessedUpdate, Subscriber, WorkerLease, WorkerState, utcnow
 from .service import safe_url
 from .telegram_access import subscriber_allowed
+from .telegram_menu import BUTTON_COMMANDS, private_keyboard
+from .telegram_missed import handle_missed
 from .candidate_alerts import deliver_candidate_one
 from .telegram_feedback import CallbackAnswer, record_callback, record_comment, send_notification
 from .telegram_review import REVIEW_CALLBACK_PREFIX, record_rejection, record_review_callback
@@ -103,6 +105,9 @@ class TelegramClient:
         if self.feedback_enabled:
             return self._send(chat_id, text, reply_markup=markup)
         return self.send(chat_id, text)
+
+    def send_menu(self, chat_id, text, markup):
+        return self._send(chat_id, text, reply_markup=markup)
 
     def send_with_review(self, chat_id, text, markup):
         return self._send(chat_id, text, reply_markup=markup)
@@ -240,7 +245,7 @@ def deliver_one(factory, client, base_url="", owner=None, now=None, message_form
     return True
 
 
-HELP = "MCAD incident alerts\n\n/id — show your Telegram user ID\n/subscribe — receive MCAD alerts\n/unsubscribe — stop alerts\n/latest — latest verified database incident\n/map — open the incident map\n/help — show commands\n\nHistorical imports do not send alerts."
+HELP = "MCAD incident alerts\n\n/menu — open the keyboard\n/missed — send a link to a missed event\n/id — show your Telegram user ID\n/subscribe — receive MCAD alerts\n/unsubscribe — stop alerts\n/latest — latest verified database incident\n/map — open the incident map\n/help — show commands\n\nHistorical imports do not send alerts."
 
 
 def process_update(factory, update_data, base_url="", *, settings=None):
@@ -249,15 +254,15 @@ def process_update(factory, update_data, base_url="", *, settings=None):
     if not isinstance(update_id, int) or isinstance(update_id, bool):
         return None
     with factory.begin() as session:
-        if session.get(ProcessedUpdate, update_id):
+        # Overlapping pollers must not replay a decision or regress the offset.
+        insert = postgres_insert if session.bind.dialect.name == "postgresql" else sqlite_insert
+        claimed = session.scalar(insert(ProcessedUpdate).values(update_id=update_id)
+            .on_conflict_do_nothing(index_elements=["update_id"]).returning(ProcessedUpdate.update_id))
+        if claimed is None:
             return None
-        session.add(ProcessedUpdate(update_id=update_id))
-        state = session.get(WorkerState, "telegram_offset")
-        next_offset = max(update_id + 1, (state.value.get("offset", 0) if state else 0))
-        if state:
-            state.value = {"offset": next_offset}
-        else:
-            session.add(WorkerState(name="telegram_offset", value={"offset": next_offset}))
+        insert_ignore(session, WorkerState, {"name": "telegram_offset", "value": {"offset": 0}}, ["name"])
+        state = session.get(WorkerState, "telegram_offset", with_for_update=True)
+        state.value = {"offset": max(update_id + 1, state.value.get("offset", 0))}
         callback = update_data.get("callback_query")
         if isinstance(callback, dict):
             data = callback.get("data")
@@ -268,6 +273,11 @@ def process_update(factory, update_data, base_url="", *, settings=None):
         chat = message.get("chat") or {}
         text = message.get("text") or ""
         command = text.split()[0].lower().split("@")[0] if isinstance(text, str) and text.strip() else ""
+        if chat.get("type") == "private" and isinstance(text, str):
+            command = BUTTON_COMMANDS.get(text.strip(), command)
+            missed = handle_missed(session, message, command, update_id)
+            if missed:
+                return str(chat["id"]), missed
         if command == "/feedback":
             return record_comment(session, message)
         if command == "/reject":
@@ -294,6 +304,8 @@ def process_update(factory, update_data, base_url="", *, settings=None):
             reply = notification_text({"id": incident.id, "title": incident.title, "year": incident.year, "incidentCountry": incident.incident_country, "sourceUrl": incident.source_url}, base_url).replace("New verified MCAD incident", "Latest verified database record", 1) if incident else "No verified incidents are available yet."
         elif command == "/map":
             reply = safe_url(base_url) if base_url else "The public map URL is not configured yet."
+        elif command == "/menu":
+            reply = "MCAD · Maritime cyber incidents\nChoose an action below or send a missing report for review."
         elif command in {"/start", "/help"}:
             reply = HELP
         else:
@@ -379,7 +391,7 @@ class WorkerController:
                     sent = deliver_one(self.factory, self.client, self.settings.public_base_url, self.owner,
                                        message_format=self.settings.telegram_message_format)
                     if not sent:
-                        review_chat = self.settings.telegram_review_chat_id if self.settings.telegram_review_enabled else ""
+                        review_chat = self.settings.telegram_review_destination
                         deliver_candidate_one(self.factory, self.client, self.settings.public_base_url, self.owner,
                                               message_format=self.settings.telegram_message_format, review_chat_id=review_chat,
                                               classification_enabled=self.settings.enable_telegram_classification_actions)
@@ -409,7 +421,12 @@ class WorkerController:
                     if reply.markup is not None and reply.chat_id and reply.message_id:
                         self.client.edit_review_markup(reply.chat_id, reply.message_id, reply.markup)
                 elif reply:
-                    self.client.send(*reply)
+                    if ((item.get("message") or {}).get("chat") or {}).get("type") == "private":
+                        with self.factory() as session:
+                            keyboard = private_keyboard(session, reply[0])
+                        self.client.send_menu(*reply, keyboard)
+                    else:
+                        self.client.send(*reply)
                     self.stopped.wait(1.05)
 
     def _feed_loop(self):

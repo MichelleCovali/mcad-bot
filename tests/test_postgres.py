@@ -320,3 +320,48 @@ def test_subscriber_restriction_cancels_both_queues_but_retains_review_chat(post
         assert session.scalars(select(Delivery.status)).one() == "cancelled"
         assert dict(session.execute(select(CandidateDelivery.chat_id, CandidateDelivery.status)).all()) == {
             "7654": "cancelled", "-777": "pending"}
+
+
+def test_missed_event_survives_repeat_migration_without_new_subscription(postgres_database):
+    from mcad.models import Subscriber, TelegramMissedEvent
+    from mcad.telegram_missed import handle_missed
+
+    engine, factory = postgres_database
+    migrate(engine)
+    message = {"text": "/missed https://news.example.org/article", "message_id": 41,
+               "from": {"id": 123, "is_bot": False}, "chat": {"type": "private", "id": 123}}
+    with factory.begin() as session:
+        assert "Saved" in handle_missed(session, message, "/missed", 1)
+        assert "already" in handle_missed(session, message, "/missed", 2)
+    migrate(engine)
+    with factory() as session:
+        assert session.scalars(select(TelegramMissedEvent.sender_id)).one() == "123"
+        assert session.scalar(select(Subscriber)) is None
+        assert session.scalar(select(Candidate)) is None
+
+
+def test_private_editors_racing_to_accept_publish_only_once(postgres_database):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from test_listed_editors import EDITORS, LISTED_REVIEWERS, FakeBot, cards, click, configure, prepare
+
+    engine, factory = postgres_database
+    migrate(engine)
+    configure(factory)
+    prepare(factory, review_chat_id=LISTED_REVIEWERS)
+    inbox = cards(factory, FakeBot())
+    barrier = Barrier(len(EDITORS))
+
+    def decide(editor):
+        barrier.wait(timeout=10)
+        return click(factory, int(editor), editor, inbox[editor]["Accept"])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(decide, EDITORS))
+    assert sum("Incident published" in result for result in results) == 1
+    assert sum("already been reviewed" in result for result in results) == 1
+    assert count(factory, Incident) == count(factory, OutboxEvent) == count(factory, Delivery) == 1
+    from mcad.models import WorkerState
+    with factory() as session:
+        assert session.get(WorkerState, "telegram_offset").value["offset"] == max(map(int, EDITORS)) + 1

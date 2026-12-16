@@ -14,6 +14,7 @@ let readMonitorProgress;
 let SearchProgress;
 let UsagePanel;
 let TelegramAccess;
+let telegramEditorPreview;
 let DeliveryHistory;
 let isTelegramUserId;
 
@@ -29,15 +30,16 @@ before(async () => {
     "/src/components/AIMonitorSettings.jsx",
   ));
   ({ UsagePanel } = await server.ssrLoadModule("/src/components/UsagePanel.jsx"));
-  ({ TelegramAccess, DeliveryHistory, isTelegramUserId } = await server.ssrLoadModule("/src/components/TelegramSettings.jsx"));
+  ({ TelegramAccess, telegramEditorPreview, DeliveryHistory, isTelegramUserId } = await server.ssrLoadModule("/src/components/TelegramSettings.jsx"));
 });
 
 after(async () => { await server?.close(); });
 
-function accessView(restricted, allowedUserIds, subscribedChatIds = ["101", "202", "-300"]) {
+function accessView(restricted, allowedUserIds, subscribedChatIds = ["101", "202", "-300"], review = {}) {
   return renderToStaticMarkup(createElement(TelegramAccess, {
     access: { restricted, allowedUserIds, subscribedChatIds, revision: 1 },
     activeSubscribers: subscribedChatIds.length,
+    ...review,
   }));
 }
 
@@ -57,6 +59,49 @@ test("open mode keeps all opt-ins eligible even while preparing a list", () => {
   assert.match(html, /aria-label="Add subscriber 202"/);
   assert.doesNotMatch(html, /Add subscriber (101|-300)/);
   assert.match(html, /<button[^>]*disabled="">Save access/);
+  assert.match(html, /does not subscribe the user or grant review permissions/);
+  assert.doesNotMatch(html, /Add editor/);
+});
+
+test("open subscriptions and private editorial rights have separate audiences", () => {
+  const html = accessView(false, ["101", "303"], undefined, { reviewListedUsers: true, reviewConfigured: true });
+  assert.match(html, /Open · 3 of 3 eligible for publication alerts/);
+  assert.match(html, /1 active editor</);
+  assert.match(html, /Unlisted subscribers receive only published incidents/);
+  assert.match(html, /Editors can publish incidents/);
+  assert.match(html, /accept or reject drafts even in open mode/);
+  assert.match(html, /Removing an ID revokes review rights/);
+  assert.match(html, /sends no past alerts/);
+  assert.match(html, /\/subscribe/);
+  assert.match(html, /aria-label="Add editor 202"/);
+  assert.match(html, /aria-label="Remove editor 101"/);
+  assert.doesNotMatch(html, /Add editor -300|grant review permissions|prepare a list/);
+});
+
+test("editor preview identifies new grants even for a user who has not subscribed yet", () => {
+  const access = { allowedUserIds: ["101", "202"], subscribedChatIds: ["101", "202", "-300"] };
+  const edit = telegramEditorPreview(access, ["202", "303"]);
+  assert.equal(edit.active, 1);
+  assert.deepEqual(edit.added, ["303"]);
+  assert.deepEqual(edit.removed, ["101"]);
+  assert.equal(telegramEditorPreview(access, ["101", "202"]).added.length, 0);
+  assert.equal(telegramEditorPreview(access, ["101", "202", "-300"]).active, 2);
+  assert.equal(telegramEditorPreview(access, []).active, 0);
+});
+
+test("restricted subscriptions and disabled polling keep editor status explicit", () => {
+  const enabled = { reviewListedUsers: true, reviewConfigured: true };
+  const restricted = accessView(true, ["101", "202"], undefined, enabled);
+  assert.match(restricted, /Restricted · 2 of 3 eligible for publication alerts/);
+  assert.match(restricted, /2 active editors/);
+  assert.match(restricted, /Groups and channels are excluded/);
+  assert.doesNotMatch(restricted, /Anyone can subscribe/);
+  const empty = accessView(false, [], undefined, enabled);
+  assert.match(empty, /0 active editors/);
+  assert.match(empty, /Open · 3 of 3 eligible/);
+  const unavailable = accessView(false, ["101"], undefined, { ...enabled, reviewConfigured: false });
+  assert.match(unavailable, /Telegram review unavailable/);
+  assert.doesNotMatch(unavailable, /1 active editor/);
 });
 
 test("restricted access counts only subscribed personal IDs and warns about zero recipients", () => {
