@@ -500,7 +500,7 @@ export function AdminPanel({ client, canCreate, onChanged }) {
       )}
         <div className={selected || action ? "review-workspace has-report" : "review-workspace"}>
           <section className="candidate-queue" aria-labelledby="review-queue-title">
-            <h2 id="review-queue-title" ref={queueHeading} tabIndex={-1}>Review queue</h2>
+            <h2 id="review-queue-title" className="queue-heading" ref={queueHeading} tabIndex={-1}>Review queue</h2>
             <div className="review-queue-toolbar">
               <label>
                 Report status
@@ -522,9 +522,11 @@ export function AdminPanel({ client, canCreate, onChanged }) {
               >
                 Refresh reports
               </button>
+              {canCreate && <button type="button" className="secondary-action" disabled={busy}
+                onClick={() => choose(null, "publish")}>Add a new incident</button>}
             </div>
-            {queueLoading ? <p role="status">Loading reports…</p> : !candidates.length ? (
-              <p>
+            {queueLoading ? <p role="status">Loading reports…</p> : error && !candidates.length ? null : !candidates.length ? (
+              <p className="empty-state">
                 {queueStatus === "pending"
                   ? "No reports awaiting review."
                   : `No ${queueStatus} reports.`}
@@ -574,8 +576,6 @@ export function AdminPanel({ client, canCreate, onChanged }) {
                 ))}
               </ul>
             )}
-            {canCreate && <button type="button" className="secondary-action" disabled={busy}
-              onClick={() => choose(null, "publish")}>Add a new incident</button>}
           </section>
           {(selected || action) && (
             <article className="review-report">

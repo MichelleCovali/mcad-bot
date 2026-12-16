@@ -547,12 +547,9 @@ export function App() {
       {infoOpen && (
         <ExplorerDialog heading="About MCAD" onDismiss={() => setInfoOpen(false)}>
           <div className="explorer-about">
-            <img src="/assets/img/logo.png" alt="NHL Stenden University of Applied Sciences" />
-            <div>
-              <h3>Maritime Cyber Attack Database</h3>
-              <p>Explore published incidents using the map or list. Country filters can match the incident location, victim country or threat actor country.</p>
-              <p>Incidents with missing coordinates appear in the list. An HQ marker identifies the victim’s headquarters when the incident site is unconfirmed. Location accuracy and original references are available in each incident.</p>
-            </div>
+            <h3>Maritime Cyber Attack Database</h3>
+            <p>Explore published incidents using the map or list. Country filters can match the incident location, victim country or threat actor country.</p>
+            <p>Incidents with missing coordinates appear in the list. An HQ marker identifies the victim’s headquarters when the incident site is unconfirmed. Location accuracy and original references are available in each incident.</p>
           </div>
         </ExplorerDialog>
       )}

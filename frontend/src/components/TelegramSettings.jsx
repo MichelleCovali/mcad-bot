@@ -23,10 +23,14 @@ export function TelegramSettings({ client }) {
     } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
-  return <details className="ai-monitor-settings">
+  return <details className="workspace-card">
     <summary>Telegram notifications</summary>
     <p>The review chat receives the proposed incident description and sources. An authorized editor can accept the report or reject it with an explanation.</p>
-    {status && <p>{status.configured ? "Bot connected." : "Bot is not configured."} {status.activeSubscribers} active subscribers · {status.pendingDeliveries} pending deliveries.</p>}
+    {status && <dl className="fact-list">
+      <div><dt>Bot configuration</dt><dd>{status.configured ? "Bot connected." : "Bot is not configured."}</dd></div>
+      <div><dt>Active subscribers</dt><dd>{status.activeSubscribers}</dd></div>
+      <div><dt>Pending deliveries</dt><dd>{status.pendingDeliveries}</dd></div>
+    </dl>}
     {status && <p>{status.reviewConfigured ? "Editorial review chat is configured." : "Set the editorial chat and reviewer IDs on the server to review reports in Telegram."}</p>}
     <p className="admin-help">Send one clearly labelled test to the configured test chat. This does not run AI or publish an incident.</p>
     {error && <p className="inline-error" role="alert">{error}</p>}

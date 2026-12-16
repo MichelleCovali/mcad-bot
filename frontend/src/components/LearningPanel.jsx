@@ -6,15 +6,26 @@ const reasons = { relevant: "Relevant", duplicate: "Duplicate", old_news: "Old n
 const blank = { summary: "", discoveryInstructions: "", verificationInstructions: "" };
 const date = (value) => value ? new Date(value).toLocaleDateString() : "—";
 const label = (value) => reasons[value] || (value ?? "").replaceAll("_", " ");
+const feedbackTone = { pending: "is-warning", confirmed: "is-success" };
+
+function versionState(item, isActive) {
+  if (isActive) return ["is-success", "Active"];
+  if (item.lastActivatedAt) return ["is-neutral", "Previously active"];
+  return ["is-info", "Draft"];
+}
 
 function FeedbackCard({ item, busy, onReview }) {
   const [notes, setNotes] = useState("");
   const source = safeReferenceUrl(item.sourceUrl);
-  return <li>
-    <div><strong>{item.title}</strong><small>{item.editorialDecision ? "Editorial rejection · " : ""}{label(item.reason)} · {date(item.createdAt)}</small></div>
-    {source && <a href={source} target="_blank" rel="noopener noreferrer">Open report source ↗</a>}
+  return <li className="feedback-row">
+    <div className="feedback-head">
+      <strong>{item.title}</strong>
+      <span className={`status-badge ${feedbackTone[item.status] || "is-neutral"}`}>{item.status}</span>
+    </div>
+    <p className="feedback-meta">{[item.editorialDecision ? "Editorial rejection" : null, label(item.reason), date(item.createdAt)].filter(Boolean).join(" · ")}</p>
+    {source && <a href={source} target="_blank" rel="noopener noreferrer">Open report source</a>}
     {item.comment && <p>{item.comment}</p>}
-    {item.reviewNotes && <p className="workspace-muted">Reviewer notes: {item.reviewNotes}</p>}
+    {item.reviewNotes && <p className="feedback-meta">Reviewer notes: {item.reviewNotes}</p>}
     {item.status === "pending" && <form className="workspace-stack" onSubmit={(e) => {
       e.preventDefault();
       if (notes.trim()) onReview(item.id, { status: "confirmed", notes: notes.trim() });
@@ -72,46 +83,54 @@ export function LearningPanel({ client }) {
     {error && <p className="inline-error" role="alert">{error}</p>}
     {message && <p className="success-message" role="status">{message}</p>}
     {!data ? <p role="status">{error ? "Feedback is unavailable." : "Loading feedback and versions…"}</p> : <>
-      <div className="workspace-stats">
-        <div className="workspace-card workspace-stat"><p>Awaiting feedback review</p><strong>{data.pendingFeedbackCount}</strong><small>Earlier ratings that still need a decision</small></div>
-        <div className="workspace-card workspace-stat"><p>Confirmed regression cases</p><strong>{data.regressionCaseCount}</strong><small>Verified facts to replay before release</small></div>
-        <div className="workspace-card workspace-stat"><p>Prompt in use</p><strong>{active ? "Custom" : "Built-in"}</strong><small>{active?.summary || "Default MCAD instructions"}</small></div>
+      <div className="summary-grid">
+        <div className="summary-metric"><span>Awaiting review</span><strong>{data.pendingFeedbackCount}</strong></div>
+        <div className="summary-metric"><span>Confirmed cases</span><strong>{data.regressionCaseCount}</strong></div>
+        <div className="summary-metric">
+          <span>Prompt in use</span>
+          <strong className="metric-text">{active ? "Custom" : "Built-in"}</strong>
+          {active?.summary && <span>{active.summary}</span>}
+        </div>
       </div>
       <section className="workspace-card">
         <h2>Editorial feedback</h2>
-        <p className="workspace-muted">Rejections from the editorial Telegram chat and the review queue are saved with the editor’s explanation.</p>
-        {!data.feedback.length ? <p>No editorial feedback yet.</p> : <ul className="workspace-rows workspace-feedback">
+        {!data.feedback.length ? <p className="empty-state">No editorial feedback yet.</p> : <ul className="workspace-rows workspace-feedback">
           {data.feedback.map((item) => <FeedbackCard key={item.id} item={item} busy={busy} onReview={(id, payload) => act(() => client.reviewFeedback(id, payload), payload.status === "confirmed" ? "Feedback confirmed and added to regression cases." : "Feedback dismissed.")} />)}
         </ul>}
       </section>
       <section className="workspace-card" id="prompt-draft">
-        <h2>Draft a prompt update</h2>
-        <p className="workspace-muted">When enabled, AI uses recent editorial rejections to draft changes to the search and verification prompts. Review and evaluate a draft before activating it.</p>
-        {!data.aiEnabled && <p className="workspace-muted">AI proposal and evaluation are paused by the server. You can still review feedback and save a draft.</p>}
-        <button type="button" className="secondary-action" disabled={busy || !data.aiEnabled || !data.regressionCaseCount} onClick={() => act(() => client.proposeVersion(), "AI suggestion saved as a draft for review.")}>Suggest an update with AI</button>
-        <form className="workspace-stack" style={{ marginTop: "1rem" }} onSubmit={(e) => {
+        <h2>Prompt draft</h2>
+        {!data.aiEnabled && <p className="status-callout is-warning"><span className="status-badge is-warning">Paused</span> Suggestions and evaluations are off. A draft can still be written here.</p>}
+        <form className="workspace-stack" onSubmit={(e) => {
           e.preventDefault();
           act(async () => { await client.createVersion(draft); setDraft(blank); }, "Prompt draft saved.");
         }}>
           <label>What does this change fix?<input maxLength={500} required value={draft.summary} onChange={(e) => setDraft({ ...draft, summary: e.target.value })} /></label>
           <div className="incident-form-grid">
-            <label>Discovery instructions<textarea rows={4} maxLength={1400} value={draft.discoveryInstructions} onChange={(e) => setDraft({ ...draft, discoveryInstructions: e.target.value })} /></label>
-            <label>Verification instructions<textarea rows={4} maxLength={1400} value={draft.verificationInstructions} onChange={(e) => setDraft({ ...draft, verificationInstructions: e.target.value })} /></label>
+            <label>Discovery instructions<textarea rows={6} maxLength={1400} value={draft.discoveryInstructions} onChange={(e) => setDraft({ ...draft, discoveryInstructions: e.target.value })} /></label>
+            <label>Verification instructions<textarea rows={6} maxLength={1400} value={draft.verificationInstructions} onChange={(e) => setDraft({ ...draft, verificationInstructions: e.target.value })} /></label>
           </div>
-          <div><button className="primary-action" disabled={busy || !(draft.discoveryInstructions.trim() || draft.verificationInstructions.trim())}>Save new draft</button></div>
+          <div className="admin-actions">
+            <button className="primary-action" disabled={busy || !(draft.discoveryInstructions.trim() || draft.verificationInstructions.trim())}>Save new draft</button>
+            <button type="button" className="secondary-action" disabled={busy || !data.aiEnabled || !data.regressionCaseCount} onClick={() => act(() => client.proposeVersion(), "AI suggestion saved as a draft for review.")}>Suggest an update with AI</button>
+          </div>
         </form>
       </section>
       <section className="workspace-card">
-        <h2>Versions and evaluation</h2>
-        <p className="workspace-muted">Replay confirmed cases against a draft. Passing the recorded cases is required for activation and does not guarantee future accuracy.</p>
-        {active && <button type="button" className="secondary-action" disabled={busy} onClick={() => act(() => client.restoreVersion(null), "Built-in prompt restored.")}>Restore built-in prompt</button>}
-        {!data.versions.length && <p>No custom versions yet.</p>}
+        <h2>Versions</h2>
+        {active && <div className="admin-actions"><button type="button" className="secondary-action" disabled={busy} onClick={() => act(() => client.restoreVersion(null), "Built-in prompt restored.")}>Restore built-in prompt</button></div>}
+        {!data.versions.length && <p className="empty-state">No custom versions yet.</p>}
         {data.versions.map((item) => {
           const isActive = item.id === data.activeVersionId;
           const ready = data.regressionCaseCount > 0 && item.pendingCases === 0 && item.failedCases === 0 && item.passedCases === data.regressionCaseCount;
-          return <article className="workspace-version workspace-stack" key={item.id}>
-            <div><strong>{item.summary}</strong><div className="workspace-muted">{isActive ? "Active" : item.lastActivatedAt ? "Previously active" : "Draft"} · {item.createdByAI ? "AI suggestion" : "Manual"} · {date(item.createdAt)} · {item.passedCases} passed / {item.failedCases} failed / {item.pendingCases} pending</div></div>
-            <details><summary>Read instructions</summary>
+          const [tone, state] = versionState(item, isActive);
+          return <article className="version-row" key={item.id}>
+            <div className="feedback-head">
+              <strong>{item.summary}</strong>
+              <span className={`status-badge ${tone}`}>{state}</span>
+            </div>
+            <p className="feedback-meta">{item.createdByAI ? "AI suggestion" : "Manual"} · {date(item.createdAt)} · {item.passedCases} passed · {item.failedCases} failed · {item.pendingCases} pending</p>
+            <details><summary>Instructions and case results</summary>
               <h3>Discovery</h3><pre className="workspace-prompt">{item.discoveryInstructions || "No additions"}</pre>
               <h3>Verification</h3><pre className="workspace-prompt">{item.verificationInstructions || "No additions"}</pre>
               <VersionResults client={client} id={item.id} />

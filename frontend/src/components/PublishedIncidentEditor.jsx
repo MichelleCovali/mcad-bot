@@ -61,7 +61,7 @@ function RecordEditor({ client, id, onSaved, onDirty }) {
     } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
-  if (!record) return error ? <div role="alert">{error} <button type="button" onClick={() => {
+  if (!record) return error ? <div className="inline-error" role="alert">{error} <button className="secondary-action" type="button" onClick={() => {
     setError(""); setAttempt(attempt + 1);
   }}>Retry loading incident</button></div> : <p role="status">Loading incident…</p>;
   const references = [...new Set([record.sourceUrl, ...record.sources.map((s) => s.url)].filter(Boolean))];
@@ -166,17 +166,17 @@ export function PublishedIncidentEditor({ client }) {
     return () => controller.abort();
   }, [client, attempt]);
   return <div className="workspace-stack">
-    <section className="workspace-card incident-editor">
-      {error ? <p role="alert">{error} <button type="button" onClick={() => {
-        setError(""); setAttempt(attempt + 1);
-      }}>Retry</button></p> : items === null ? <p role="status">Loading published incidents…</p> :
-        items.length === 0 ? <p>No published incidents yet.</p> :
+    {error ? <p className="inline-error" role="alert">{error} <button className="secondary-action" type="button" onClick={() => {
+      setError(""); setAttempt(attempt + 1);
+    }}>Retry</button></p> : items === null ? <p role="status">Loading published incidents…</p> :
+      items.length === 0 ? <p className="empty-state">No published incidents yet.</p> :
+        <section className="workspace-card incident-editor">
           <IncidentPicker items={items} selectedId={id} choose={(next) => {
             if (next !== id && dirty && !window.confirm("Discard your draft and open another incident?")) return false;
             setId(next);
             return true;
-          }} />}
-    </section>
+          }} />
+        </section>}
     {id && <RecordEditor key={id} id={id} client={client} onDirty={setDirty} onSaved={(result) =>
       setItems((rows) => rows.map((row) => row.id === id ? result : row))} />}
   </div>;

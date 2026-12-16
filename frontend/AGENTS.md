@@ -12,4 +12,4 @@ Use the private MCAD workbook's structure for incident data. Preserve the curren
 
 Keep incident type and country filters visible on both the map and list. Both views use the same search and filter selections.
 
-Make the administration and sign-in pages look like part of MCAD. Reuse the incident explorer's masthead, typography, light surfaces, controls and colors.
+Make the administration and sign-in pages look like part of MCAD. The administration workspace uses the public site’s navy and blue identity, a grouped sidebar, and a compact white header. The MCAD name is not a link. Public incident map, in the header, is the only control that leaves administration. Overview is a status summary; the sidebar is how you open each area. Keep every existing admin destination, field, and action. Do not let the public site’s mobile header rules stretch the administration header. Explain status, configuration, and human decisions visually instead of removing detail. The public incident map uses the same white header, navy, blue, and type sizes as administration. The map fills the page, with search and the type and country filters kept visible.

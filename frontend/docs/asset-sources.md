@@ -2,11 +2,11 @@
 
 Исходный визуальный образец: [maritimecybersecurity.nl](https://maritimecybersecurity.nl/). Дата изучения и сохранения публичных элементов оформления: **2026-10-21**.
 
-Локальная копия воспроизводит основной экран карты: шапку, логотип, поиск, фильтры, меню, кнопки масштаба и выбора слоя. Структура и основные размеры, цвета и отступы сверены с публичными файлами [main.css](https://maritimecybersecurity.nl/css/main.css) и [map.css](https://maritimecybersecurity.nl/css/map.css). Реализация интерфейса написана локально на React.
+Локальная копия воспроизводит основной экран карты: шапку, поиск, фильтры, меню, кнопки масштаба и выбора слоя. Структура и основные размеры, цвета и отступы сверены с публичными файлами [main.css](https://maritimecybersecurity.nl/css/main.css) и [map.css](https://maritimecybersecurity.nl/css/map.css). Реализация интерфейса написана локально на React.
 
 В `public/assets/img/` сохранены оригинальные публичные элементы оформления:
 
-- `logo.png`, `search.png`, `Funnel.png`;
+- `search.png`, `Funnel.png`;
 - `layer_top.svg`, `layer_bottom.svg`, `plus.svg`, `minus.svg`;
 - `icons/Map_Icon.png`, `icons/Map_Icon_Selected.png`;
 - `icons/List_icon.png`, `icons/List_icon_selected.png`;

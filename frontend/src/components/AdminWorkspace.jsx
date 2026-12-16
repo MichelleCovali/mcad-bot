@@ -5,20 +5,47 @@ import { AdminPanel } from "./AdminPanel.jsx";
 import { AIMonitorSettings } from "./AIMonitorSettings.jsx";
 import { TelegramSettings } from "./TelegramSettings.jsx";
 import { LearningPanel } from "./LearningPanel.jsx";
-import { MCADHeader } from "./MCADHeader.jsx";
 import "./admin-workspace.css";
 
-const sections = [
-  ["overview", "Overview"],
-  ["review", "Review queue"],
-  ["incidents", "Published incidents"],
-  ["monitor", "Discovery"],
-  ["learning", "Feedback & prompts"],
-  ["team", "Team access"],
+const navigation = [
+  ["Incidents", [
+    ["overview", "Overview", "dashboard"],
+    ["review", "Review queue", "inbox"],
+    ["incidents", "Published incidents", "database"],
+  ]],
+  ["AI", [
+    ["monitor", "AI discovery", "radar"],
+    ["learning", "Feedback and prompts", "message"],
+  ]],
+  ["Administration", [
+    ["team", "Team access", "users"],
+  ]],
 ];
 
 const formatDate = (value) => value ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—";
 const explorerUrl = import.meta.env.VITE_PUBLIC_ORIGIN || "/";
+
+function SummaryMetric({ label, value, text = false }) {
+  return <div className="summary-metric"><span>{label}</span><strong className={text ? "metric-text" : undefined}>{value}</strong></div>;
+}
+
+function Brand({ caption, className = "admin-brand" }) {
+  return <div className={className}>
+    <span><strong>MCAD</strong><small>{caption}</small></span>
+  </div>;
+}
+
+function Icon({ name }) {
+  const paths = {
+    dashboard: "M4 4h6v6H4zM14 4h6v4h-6zM14 12h6v8h-6zM4 14h6v6H4z",
+    inbox: "M3 5h18v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 13h5l2 2h4l2-2h5",
+    database: "M12 3c5 0 8 1.3 8 3s-3 3-8 3-8-1.3-8-3 3-3 8-3zM4 6v6c0 1.7 3 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3 3 8 3s8-1.3 8-3v-6",
+    radar: "M12 12l5-5M12 3a9 9 0 1 0 9 9M12 8a4 4 0 1 0 4 4",
+    message: "M5 5h14v10H8l-3 3z",
+    users: "M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19a6 6 0 0 1 12 0M16 8a2.5 2.5 0 1 1 0 5M17 19a6 6 0 0 0-3-5.2",
+  };
+  return <svg className="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d={paths[name]} /></svg>;
+}
 
 function SignIn({ client, inviteToken, loading, onSignedIn, sessionError, retry }) {
   const [email, emailChange] = useState("");
@@ -37,15 +64,14 @@ function SignIn({ client, inviteToken, loading, onSignedIn, sessionError, retry 
     } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
-  return <div className="workspace mcad-theme">
-    <MCADHeader homeUrl={explorerUrl}>
-      <a href={explorerUrl}>Incident explorer</a>
-    </MCADHeader>
-    <main className="explorer-body workspace-main workspace-auth">
+  return <div className="workspace">
+    <header className="admin-topbar">
+      <Brand className="admin-brand-inline" caption="Maritime Cyber Attack Database" />
+      <a className="explorer-link" href={explorerUrl}>Public incident map</a>
+    </header>
+    <main className="workspace-main workspace-auth">
       <section className="workspace-card workspace-signin" aria-labelledby="workspace-signin-title">
-        <div className="explorer-intro">
-          <h1 id="workspace-signin-title">{inviteToken ? "Join the MCAD team" : "Sign in to MCAD"}</h1>
-        </div>
+        <h1 id="workspace-signin-title">{inviteToken ? "Join the MCAD team" : "Sign in to MCAD"}</h1>
         {inviteToken && <p className="workspace-muted">Set a password for the account in your invitation.</p>}
         {loading ? <p role="status">Checking your session…</p> : <>
           <form className="workspace-stack" onSubmit={submit}>
@@ -104,8 +130,15 @@ function Team({ client, user }) {
     {message && <p className="success-message" role="status">{message}</p>}
     <section className="workspace-card">
       <h2>Invite a team member</h2>
-      <p className="workspace-muted">Reviewers can verify and publish queued reports. Administrators can also manage the team and workspace settings.</p>
-      <form className="workspace-inline-form" onSubmit={invite}>
+      <table className="role-table">
+        <caption className="workspace-sr">Role permissions</caption>
+        <thead><tr><th>Role</th><th>Permissions</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Reviewer</th><td>Verify and publish queued reports</td></tr>
+          <tr><th scope="row">Administrator</th><td>Reviewer permissions, plus team management and workspace settings</td></tr>
+        </tbody>
+      </table>
+      <form className="workspace-inline-form invite-form" onSubmit={invite}>
         <label>Email address<input type="email" required maxLength={254} placeholder="name@example.com" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
         <label>Role<select value={role} onChange={(e) => setRole(e.target.value)}><option value="reviewer">Reviewer</option><option value="admin">Administrator</option></select></label>
         <button type="submit" className="primary-action" disabled={busy}>Create invitation</button>
@@ -120,33 +153,43 @@ function Team({ client, user }) {
     </section>
     <section className="workspace-card">
       <h2>Members</h2>
-      {!team ? <p>{error ? "Member list unavailable." : "Loading team…"}</p> : <ul className="workspace-rows">
-        {team.members.map((member) => <li key={member.id}>
-          <div><strong>{member.email}</strong><small>{member.id === user.id ? "You · " : ""}{member.active ? "Active" : "Disabled"}</small></div>
-          <div className="workspace-row-actions">
-            <label className="visually-hidden" htmlFor={"role-" + member.id}>Role for {member.email}</label>
-            <select id={"role-" + member.id} disabled={busy || member.id === user.id} value={member.role} onChange={(e) => {
-              const nextRole = e.target.value;
-              act(() => client.updateMember(member.id, { role: nextRole }));
-            }}><option value="admin">Administrator</option><option value="reviewer">Reviewer</option></select>
-            {member.id !== user.id && <button type="button" className="secondary-action" disabled={busy} onClick={() => act(() => client.updateMember(member.id, { active: !member.active }))}>{member.active ? "Disable" : "Enable"}</button>}
-          </div>
-        </li>)}
-      </ul>}
+      {!team ? <p>{error ? "Member list unavailable." : "Loading team…"}</p> : <div className="table-wrap"><table className="data-table">
+        <thead><tr><th>Member</th><th>Status</th><th>Role</th><th><span className="workspace-sr">Actions</span></th></tr></thead>
+        <tbody>
+          {team.members.map((member) => <tr key={member.id}>
+            <td><strong>{member.email}</strong>{member.id === user.id && <span className="you-mark">You</span>}</td>
+            <td><span className={`status-badge ${member.active ? "is-success" : "is-neutral"}`}>{member.active ? "Active" : "Disabled"}</span></td>
+            <td>
+              <label className="workspace-sr" htmlFor={"role-" + member.id}>Role for {member.email}</label>
+              <select id={"role-" + member.id} disabled={busy || member.id === user.id} value={member.role} onChange={(e) => {
+                const nextRole = e.target.value;
+                act(() => client.updateMember(member.id, { role: nextRole }));
+              }}><option value="admin">Administrator</option><option value="reviewer">Reviewer</option></select>
+            </td>
+            <td>{member.id !== user.id && <button type="button" className="secondary-action" disabled={busy} onClick={() => act(() => client.updateMember(member.id, { active: !member.active }))}>{member.active ? "Disable" : "Enable"}</button>}</td>
+          </tr>)}
+        </tbody>
+      </table></div>}
     </section>
     <section className="workspace-card">
       <h2>Invitations</h2>
-      {!team?.invites.length ? <p className="workspace-muted">No invitations to show.</p> : <ul className="workspace-rows">
-        {team.invites.map((item) => <li key={item.id}>
-          <div><strong>{item.email}</strong><small>{item.role} · {item.status} · Expires {formatDate(item.expiresAt)}</small></div>
-          {(item.status === "pending" || item.status === "active") && <button className="secondary-action" type="button" disabled={busy} onClick={() => act(async () => { await client.revokeInvite(item.id); setLink(""); })}>Revoke</button>}
-        </li>)}
-      </ul>}
+      {!team?.invites.length ? <p className="empty-state">No invitations to show.</p> : <div className="table-wrap"><table className="data-table">
+        <thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Expires</th><th><span className="workspace-sr">Actions</span></th></tr></thead>
+        <tbody>
+          {team.invites.map((item) => <tr key={item.id}>
+            <td>{item.email}</td>
+            <td>{item.role}</td>
+            <td><span className="status-badge is-neutral">{item.status}</span></td>
+            <td>{formatDate(item.expiresAt)}</td>
+            <td>{(item.status === "pending" || item.status === "active") && <button className="secondary-action" type="button" disabled={busy} onClick={() => act(async () => { await client.revokeInvite(item.id); setLink(""); })}>Revoke</button>}</td>
+          </tr>)}
+        </tbody>
+      </table></div>}
     </section>
   </div>;
 }
 
-function Overview({ client, admin, readSection }) {
+function Overview({ client, admin }) {
   const [health, setHealth] = useState(null);
   const [status, setStatus] = useState(null);
   const [error, setError] = useState("");
@@ -157,22 +200,21 @@ function Overview({ client, admin, readSection }) {
     if (admin) client.aiStatus({ signal: controller.signal }).then(setStatus).catch(report);
     return () => controller.abort();
   }, [client, admin]);
+  const discoveryOn = Boolean(status?.effectiveEnabled);
+  const counts = [
+    ["Awaiting review", health?.feed.pendingCandidates ?? "—"],
+    ["Published", health?.incidents.total ?? "—"],
+    ["On the map", health?.incidents.mapped ?? "—"],
+  ];
+  if (admin) counts.push(["Runs today", status ? `${status.usageToday?.runs ?? 0} / ${status.runsPerDay ?? "—"}` : "—"]);
+  const nextSearch = status ? (status.nextRunAt ? formatDate(status.nextRunAt) : "Not scheduled") : "—";
   return <div className="workspace-stack">
     {error && <p className="inline-error" role="alert">{error}</p>}
-    <section className="workspace-card workspace-overview" aria-labelledby="archive-status">
-      <div className="workspace-section-heading">
-        <h2 id="archive-status">Archive and review</h2>
-        <button className="primary-action" type="button" onClick={() => readSection("review")}>Open review queue</button>
-      </div>
-      <dl className="workspace-stats workspace-metrics">
-        {[
-          ["Published incidents", health?.incidents.total],
-          ["Mapped records", health?.incidents.mapped],
-          ["Awaiting review", health?.feed.pendingCandidates],
-          ...(admin ? [["AI discovery", status ? status.effectiveEnabled ? "Active" : "Paused" : null]] : []),
-        ].map(([label, value]) => <div className="workspace-stat" key={label}><dt>{label}</dt><dd>{value ?? "—"}</dd></div>)}
-      </dl>
-    </section>
+    <div className="summary-grid">
+      {admin && <div className="summary-metric"><span>Discovery</span><span className={`status-badge ${status ? (discoveryOn ? "is-success" : "is-warning") : "is-neutral"}`}>{status ? (discoveryOn ? "Active" : "Paused") : "—"}</span></div>}
+      {counts.map(([label, value]) => <SummaryMetric key={label} label={label} value={value} />)}
+      {admin && <SummaryMetric label="Next search" value={nextSearch} text />}
+    </div>
   </div>;
 }
 
@@ -182,7 +224,13 @@ function WorkbookImport({ client }) {
   const [busy, setBusy] = useState(false);
   return <details className="workspace-card workspace-disclosure">
     <summary>Historical workbook import</summary>
-    <p className="workspace-muted">Import an .xlsx file up to 10 MiB. Original fields are kept; historical imports do not send notifications.</p>
+    <p className="workspace-muted">Import existing MCAD records from an Excel workbook. This is separate from daily discovery.</p>
+    <ul className="requirement-list">
+      <li>.xlsx format</li>
+      <li>Maximum file size: 10 MiB</li>
+      <li>Original fields are preserved</li>
+      <li>Historical imports do not generate notifications</li>
+    </ul>
     <form className="workspace-inline-form" onSubmit={async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -236,34 +284,46 @@ export function AdminWorkspace() {
   }
   if (loading || !user || inviteToken) return <SignIn client={client} inviteToken={inviteToken} loading={loading} sessionError={error} retry={() => setAttempt(attempt + 1)} onSignedIn={signedIn} />;
   const admin = user.role === "admin";
-  const available = admin ? sections : sections.slice(0, 2);
-  const selected = available.find(([key]) => key === section) ?? available[0];
-  return <div className="workspace mcad-theme">
-    <MCADHeader homeUrl={explorerUrl}>
-      <a href={explorerUrl}>Incident explorer</a>
-      <button type="button" disabled={signingOut} onClick={async () => {
-        setSigningOut(true);
-        setError("");
-        try { await client.logout(); setUser(null); }
-        catch (failure) { setError(failure.message); }
-        finally { setSigningOut(false); }
-      }}>{signingOut ? "Signing out…" : "Sign out"}</button>
-    </MCADHeader>
-    <main className="explorer-body workspace-main">
-      <div className="explorer-intro workspace-title">
-        <h1>{selected[0] === "overview" ? "Administration" : selected[1]}</h1>
-        <p className="workspace-profile"><strong>{user.email}</strong><span>{admin ? "Administrator" : "Reviewer"}</span></p>
-      </div>
-      <nav className="explorer-modes workspace-nav" aria-label="Administration">
-        {available.map(([key, label]) => <button type="button" key={key} aria-current={key === selected[0] ? "page" : undefined} onClick={() => setSection(key)}>{label}</button>)}
+  const allowed = new Set(admin ? ["overview", "review", "incidents", "monitor", "learning", "team"] : ["overview", "review"]);
+  const groups = navigation.map(([label, items]) => [label, items.filter(([key]) => allowed.has(key))]).filter(([, items]) => items.length);
+  const selected = groups.flatMap(([, items]) => items).find(([key]) => key === section) ?? groups[0][1][0];
+  return <div className="workspace admin-shell">
+    <aside className="admin-sidebar" aria-label="Administration">
+      <Brand caption="Administration" />
+      <nav className="admin-nav">
+        {groups.map(([label, items]) => <div key={label}>
+          <p>{label}</p>
+          {items.map(([key, name, icon]) => <button type="button" key={key} aria-current={key === selected[0] ? "page" : undefined} onClick={() => setSection(key)}><Icon name={icon} />{name}</button>)}
+        </div>)}
       </nav>
-      {error && <p className="inline-error" role="alert">{error}</p>}
-      {selected[0] === "overview" && <Overview client={client} admin={admin} readSection={setSection} />}
-      {selected[0] === "review" && <AdminPanel client={client} canCreate={admin} />}
-      {selected[0] === "incidents" && <PublishedIncidentEditor client={client} />}
-      {selected[0] === "monitor" && <div className="workspace-stack"><AIMonitorSettings client={client} /><TelegramSettings client={client} /><WorkbookImport client={client} /></div>}
-      {selected[0] === "learning" && <LearningPanel client={client} />}
-      {selected[0] === "team" && <Team client={client} user={user} />}
-    </main>
+    </aside>
+    <div className="admin-main">
+      <header className="admin-topbar">
+        <Brand className="admin-brand-inline" caption="Administration" />
+        <div className="admin-account">
+          <a className="explorer-link" href={explorerUrl}>Public incident map</a>
+          <p><strong>{user.email}</strong><span>{admin ? "Administrator" : "Reviewer"}</span></p>
+          <button type="button" className="secondary-action" disabled={signingOut} onClick={async () => {
+            setSigningOut(true);
+            setError("");
+            try { await client.logout(); setUser(null); }
+            catch (failure) { setError(failure.message); }
+            finally { setSigningOut(false); }
+          }}>{signingOut ? "Signing out…" : "Sign out"}</button>
+        </div>
+      </header>
+      <main className="workspace-main">
+        <div className="page-header">
+          <h1>{selected[1]}</h1>
+        </div>
+        {error && <p className="inline-error" role="alert">{error}</p>}
+        {selected[0] === "overview" && <Overview client={client} admin={admin} />}
+        {selected[0] === "review" && <AdminPanel client={client} canCreate={admin} />}
+        {selected[0] === "incidents" && <PublishedIncidentEditor client={client} />}
+        {selected[0] === "monitor" && <div className="workspace-stack"><AIMonitorSettings client={client} /><TelegramSettings client={client} /><WorkbookImport client={client} /></div>}
+        {selected[0] === "learning" && <LearningPanel client={client} />}
+        {selected[0] === "team" && <Team client={client} user={user} />}
+      </main>
+    </div>
   </div>;
 }
