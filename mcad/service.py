@@ -9,7 +9,8 @@ from .models import Candidate, IncidentRevision
 
 from sqlalchemy import select, text, update
 
-from .models import Actor, Delivery, ImportRow, Incident, IncidentSource, Location, Organisation, OutboxEvent, Subscriber, utcnow
+from .telegram_access import recipient_ids
+from .models import Actor, Delivery, ImportRow, Incident, IncidentSource, Location, Organisation, OutboxEvent, utcnow
 
 
 RELATION_FIELDS = {"sources", "reference_urls", "organisations", "actors", "locations"}
@@ -247,9 +248,9 @@ def create_publication_event(session, incident, reviewed_candidate_id=None):
                 CandidateDelivery.event_id == CandidateNotification.id).where(
                     CandidateNotification.candidate_id == reviewed_candidate_id,
                     CandidateDelivery.status == "sent")))
-    for subscriber in session.scalars(select(Subscriber).where(Subscriber.active.is_(True), Subscriber.subscribed_at <= event.created_at)):
-        if subscriber.chat_id not in already_notified:
-            session.add(Delivery(event_id=event.id, chat_id=subscriber.chat_id))
+    for chat_id in recipient_ids(session, event.created_at):
+        if chat_id not in already_notified:
+            session.add(Delivery(event_id=event.id, chat_id=chat_id))
     return event
 
 REVIEW_UPDATE_FIELDS = (

@@ -23,6 +23,7 @@ from .editorial import approve_candidate, create_manual_incident, edit_manual_in
 from .models import Candidate, CandidateDelivery, Delivery, ImportBatch, Incident, IncidentRevision, Subscriber
 from .service import ReviewConflict, apply_reviewed_incident_update, candidate_dict, incident_dict, iso, record_direct_revision, revision_dict
 from .security import ProtectedRequestsMiddleware
+from .telegram_access import AccessPolicy, StalePolicy, access_status, save_access
 
 
 def create_app(settings=None, engine=None):
@@ -52,7 +53,7 @@ def create_app(settings=None, engine=None):
     app.add_middleware(ProtectedRequestsMiddleware, settings=settings, factory=factory)
     app.state.settings, app.state.engine, app.state.session_factory = settings, engine, factory
     if settings.cors_origins:
-        app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins), allow_methods=["GET", "POST", "PATCH"], allow_headers=["Authorization", "Content-Type"])
+        app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins), allow_methods=["GET", "POST", "PATCH", "PUT"], allow_headers=["Authorization", "Content-Type"])
 
     def session_dependency():
         with factory() as session:
@@ -363,13 +364,44 @@ def create_app(settings=None, engine=None):
 
     @app.get("/api/admin/telegram", dependencies=[Depends(require_admin)])
     def telegram_status(session=Depends(session_dependency)):
-        from .models import CandidateDelivery
+        access = access_status(session)
+        totals = {"sent": 0, "failed": 0, "retry": 0, "pending": 0, "sending": 0}
+        last_sent = None
+        for model in (Delivery, CandidateDelivery):
+            for state, count, latest in session.execute(
+                select(model.status, func.count(), func.max(model.sent_at)).group_by(model.status)
+            ):
+                if state in totals:
+                    totals[state] += count
+                if state == "sent" and latest and (last_sent is None or latest > last_sent):
+                    last_sent = latest
         return {"configured": bool(settings.telegram_bot_token),
+                "pollingEnabled": bool(settings.enable_workers and settings.enable_telegram_polling and settings.telegram_bot_token),
+                "access": access,
                 "testChatConfigured": bool(settings.telegram_chat_id),
                 "reviewConfigured": bool(settings.enable_workers and settings.telegram_review_enabled),
-                "activeSubscribers": session.scalar(select(func.count()).select_from(Subscriber).where(Subscriber.active.is_(True))),
-                "pendingDeliveries": session.scalar(select(func.count()).select_from(Delivery).where(Delivery.status.in_(["pending", "retry", "sending"])))
-                    + session.scalar(select(func.count()).select_from(CandidateDelivery).where(CandidateDelivery.status.in_(["pending", "retry", "sending"])))}
+                "activeSubscribers": len(access["subscribedChatIds"]),
+                "pendingDeliveries": totals["pending"] + totals["retry"] + totals["sending"],
+                "deliveryHistory": {"sent": totals["sent"], "failed": totals["failed"],
+                                    "retry": totals["retry"], "lastSentAt": iso(last_sent)}}
+
+    @app.put("/api/admin/telegram/access", dependencies=[Depends(require_admin)])
+    def update_telegram_access(payload: AccessPolicy, session=Depends(session_dependency)):
+        try:
+            with session.begin():
+                return save_access(session, payload)
+        except StalePolicy:
+            raise HTTPException(409, "Telegram access changed. Reload the current list and review your changes.")
+
+    @app.post("/api/admin/telegram/check", dependencies=[Depends(require_admin)])
+    def check_telegram_connection():
+        from .workers import TelegramClient
+        if not settings.telegram_bot_token:
+            raise HTTPException(409, "Set the Telegram bot token on the server first.")
+        result = TelegramClient(settings.telegram_bot_token).check_connection()
+        if result is None:
+            raise HTTPException(502, "Could not verify the bot and webhook status with Telegram.")
+        return result
 
     @app.post("/api/admin/telegram/test", dependencies=[Depends(require_admin)])
     def test_telegram_connection():

@@ -287,3 +287,32 @@ def test_simultaneous_direct_edits_save_once(postgres_database):
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(save, ["First correction", "Second correction"])) == [200, 409]
     assert count(factory, IncidentRevision) == 1
+
+
+def test_subscriber_restriction_cancels_both_queues_but_retains_review_chat(postgres_database):
+    from mcad.candidate_alerts import create_candidate_notification
+    from mcad.models import CandidateDelivery
+    from mcad.telegram_access import AccessPolicy, StalePolicy, access_status, save_access
+
+    engine, factory = postgres_database
+    migrate(engine)
+    with factory.begin() as session:
+        seed_subscriber(session, "7654")
+        upsert_incident(session, {"title": "Port outage", "year": 2025,
+                                  "sourceUrl": "https://example.invalid/outage"}, notify=True)
+        for key, destination in (("public", ""), ("editors", "-777")):
+            item = Candidate(title=key, source_url=f"https://example.invalid/{key}",
+                             origin="ai", verification_status="supported")
+            session.add(item)
+            create_candidate_notification(session, item, review_chat_id=destination)
+    proposal = AccessPolicy(restricted=True, allowedUserIds=[], revision=0)
+    with factory.begin() as session:
+        saved = save_access(session, proposal)
+        assert saved["eligibleSubscribers"] == 0
+    with pytest.raises(StalePolicy), factory.begin() as session:
+        save_access(session, proposal)
+    with factory() as session:
+        assert access_status(session) == saved
+        assert session.scalars(select(Delivery.status)).one() == "cancelled"
+        assert dict(session.execute(select(CandidateDelivery.chat_id, CandidateDelivery.status)).all()) == {
+            "7654": "cancelled", "-777": "pending"}

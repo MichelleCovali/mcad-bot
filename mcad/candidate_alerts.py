@@ -14,6 +14,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from .models import Candidate, CandidateDelivery, CandidateNotification, Incident, Subscriber, utcnow
 from .service import safe_url
 from .telegram_feedback import send_notification
+from .telegram_access import recipient_ids, subscriber_allowed
 
 
 def _reviewable(candidate, private):
@@ -67,9 +68,7 @@ def create_candidate_notification(session, candidate, review_chat_id=""):
             active=False, subscribed_at=now, updated_at=now).on_conflict_do_nothing(index_elements=["chat_id"]))
         destinations = [review_chat_id]
     else:
-        destinations = session.scalars(select(Subscriber.chat_id).where(
-            Subscriber.active.is_(True), Subscriber.subscribed_at <= event.created_at,
-        ))
+        destinations = recipient_ids(session, event.created_at)
     for chat_id in destinations:
         session.add(CandidateDelivery(event_id=event.id, chat_id=chat_id, next_attempt_at=event.created_at))
     session.flush()
@@ -150,7 +149,9 @@ def deliver_candidate_one(factory, client, base_url="", owner=None, now=None, me
         if editorial_chat:
             active = editorial_chat == review_chat_id == delivery.chat_id
         else:
-            active = bool(not review_chat_id and subscriber and subscriber.active and subscriber.subscribed_at <= event.created_at)
+            active = bool(not review_chat_id and subscriber and subscriber.active
+                          and subscriber.subscribed_at <= event.created_at
+                          and subscriber_allowed(session, delivery.chat_id))
         reviewable = _reviewable(candidate, bool(editorial_chat))
         delivery.lease_until, delivery.lease_owner = None, None
         if not active or not reviewable:
