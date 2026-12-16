@@ -5,6 +5,7 @@ import { AdminPanel } from "./AdminPanel.jsx";
 import { AIMonitorSettings } from "./AIMonitorSettings.jsx";
 import { TelegramSettings } from "./TelegramSettings.jsx";
 import { LearningPanel } from "./LearningPanel.jsx";
+import { UsagePanel } from "./UsagePanel.jsx";
 import "./admin-workspace.css";
 
 const navigation = [
@@ -215,6 +216,7 @@ function Overview({ client, admin }) {
       {counts.map(([label, value]) => <SummaryMetric key={label} label={label} value={value} />)}
       {admin && <SummaryMetric label="Next search" value={nextSearch} text />}
     </div>
+    {admin && status && <UsagePanel summary runs={status.runs} dailyWarningUsd={status.dailyWarningUsd} />}
   </div>;
 }
 

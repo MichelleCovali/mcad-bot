@@ -9,6 +9,7 @@ let DailySearchCoverage;
 let RunSearchCoverage;
 let AutomaticReportingWindow;
 let monitorSettingsDraft;
+let UsagePanel;
 
 before(async () => {
   server = await createServer({
@@ -21,6 +22,7 @@ before(async () => {
   ({ DailySearchCoverage, RunSearchCoverage, AutomaticReportingWindow, monitorSettingsDraft } = await server.ssrLoadModule(
     "/src/components/AIMonitorSettings.jsx",
   ));
+  ({ UsagePanel } = await server.ssrLoadModule("/src/components/UsagePanel.jsx"));
 });
 
 after(async () => { await server?.close(); });
@@ -135,4 +137,44 @@ test("research reuse distinguishes skipped verification from observed provider r
   }));
   assert.doesNotMatch(missing, /0 repeat page opens observed/);
   assert.match(missing, /— repeat page opens observed/);
+});
+
+test("discovery usage charts priced runs and keeps missing estimates unmarked", () => {
+  const html = renderToStaticMarkup(createElement(UsagePanel, {
+    runsPerDay: 3,
+    dailyWarningUsd: 1,
+    usageToday: { runs: 1, estimatedUsd: 0.04, unpricedRuns: 1, warning: false },
+    runs: [
+      { id: "new", status: "completed", startedAt: "2026-12-16T08:00:00Z", candidatesCreated: 2,
+        skippedLeads: 1, webSearchCalls: 4, billableSearchCalls: null, inputTokens: 100, outputTokens: 40,
+        estimatedUsd: null, knownEstimatedUsd: null },
+      { id: "old", status: "failed", startedAt: "2026-12-16T04:00:00Z", candidatesCreated: 1,
+        skippedLeads: 0, webSearchCalls: 3, billableSearchCalls: 2, inputTokens: 200, outputTokens: 80,
+        estimatedUsd: 0.04, knownEstimatedUsd: 0.04 },
+    ],
+  }));
+  assert.match(html, /1 \/ 3/);
+  assert.match(html, /2 remaining today/);
+  assert.match(html, /\$0\.04 of \$1\.00 daily warning/);
+  assert.match(html, /1 run has no estimate and is excluded from the total/);
+  assert.match(html, /No estimate/);
+  assert.match(html, /Unavailable/);
+  assert.match(html, /class="is-estimate"/);
+  assert.match(html, /class="is-missing"/);
+  const empty = renderToStaticMarkup(createElement(UsagePanel, {
+    runsPerDay: 3, dailyWarningUsd: 0, usageToday: { runs: 0, estimatedUsd: null }, runs: [],
+  }));
+  assert.match(empty, /No search runs yet/);
+  assert.match(empty, /Estimated spend for recent discovery runs/);
+  assert.match(empty, /Daily warning is off/);
+  const graph = renderToStaticMarkup(createElement(UsagePanel, {
+    summary: true,
+    dailyWarningUsd: 1,
+    runs: [
+      { id: "old", status: "completed", startedAt: "2026-12-16T04:00:00Z", estimatedUsd: 0.04, knownEstimatedUsd: 0.04 },
+    ],
+  }));
+  assert.match(graph, /Estimated spend for recent runs/);
+  assert.doesNotMatch(graph, /Billable searches/);
+  assert.doesNotMatch(graph, /Runs today/);
 });

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { runFigureRows, UsagePanel } from "./UsagePanel.jsx";
 
 const rateLabels = {
   discoveryInput: "Discovery input ($ / 1M tokens)", discoveryOutput: "Discovery output ($ / 1M tokens)",
@@ -7,11 +8,10 @@ const rateLabels = {
 };
 const usd = (amount) => amount == null ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 4 }).format(amount);
 
-function SummaryMetric({ label, value, text = false, used }) {
+function SummaryMetric({ label, value, text = false }) {
   return <div className="summary-metric">
     <span>{label}</span>
     <strong className={text ? "metric-text" : undefined}>{value}</strong>
-    {typeof used === "number" && <span className="allowance" style={{ "--used": `${used}%` }} aria-hidden="true"><i /></span>}
   </div>;
 }
 
@@ -215,12 +215,13 @@ export function AIMonitorSettings({ client, onRunComplete }) {
           {!status.serverEnabled && <p className="status-callout is-warning">OpenAI search is disabled on the server. You can prepare the schedule, but enabling or running a search is locked.</p>}
           <div className="summary-grid" aria-label="UTC daily discovery usage">
             <div className="summary-metric"><span>Discovery</span><span className={`status-badge ${status.effectiveEnabled ? "is-success" : "is-warning"}`}>{status.effectiveEnabled ? "Active" : "Paused"}</span></div>
-            <SummaryMetric label="Runs today" value={`${status.usageToday?.runs ?? 0} / ${status.runsPerDay}`} used={status.runsPerDay ? Math.min(100, ((status.usageToday?.runs ?? 0) / status.runsPerDay) * 100) : null} />
+            <SummaryMetric label="Runs today" value={`${status.usageToday?.runs ?? 0} / ${status.runsPerDay}`} />
             <SummaryMetric label="Estimated spend" value={usd(status.usageToday?.estimatedUsd)} />
             <SummaryMetric label="Per approved incident" value={usd(status.usageToday?.estimatedUsdPerApproved)} />
             <SummaryMetric label="Next search" value={status.nextRunAt ? readableDate(status.nextRunAt) : "Not scheduled"} text />
           </div>
           {status.usageToday?.warning && <p className="inline-error" role="alert">Estimated discovery spend reached the daily warning threshold of {usd(status.dailyWarningUsd)}.</p>}
+          <UsagePanel usageToday={status.usageToday} runsPerDay={status.runsPerDay} dailyWarningUsd={status.dailyWarningUsd} runs={status.runs} />
           <form className="workspace-card" onSubmit={save}>
             <label className="monitor-toggle">
               <input type="checkbox" checked={draft.enabled} disabled={busy || !status.serverEnabled || (!status.keyConfigured && !draft.enabled)}
@@ -294,7 +295,9 @@ export function AIMonitorSettings({ client, onRunComplete }) {
                 {entry.error && <p className="inline-error">{entry.error}</p>}
                 <details className="workspace-disclosure">
                   <summary>Run figures</summary>
-                  <p>{entry.candidatesCreated ?? 0} drafts added · {entry.skippedLeads ?? 0} screened out before verification · {entry.webSearchCalls ?? 0} web tool items · {entry.billableSearchCalls == null ? "billable searches unavailable" : `${entry.billableSearchCalls} billable searches`} · {entry.inputTokens ?? 0} input / {entry.outputTokens ?? 0} output tokens · {usd(entry.estimatedUsd)}</p>
+                  <dl className="fact-list">
+                    {runFigureRows(entry).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+                  </dl>
                 </details>
                 <RunSearchCoverage coverage={entry.coverage} />
               </li>)}

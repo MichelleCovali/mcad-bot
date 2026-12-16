@@ -514,14 +514,6 @@ export function AdminPanel({ client, canCreate, onChanged }) {
                   <option value="approved">Approved</option>
                 </select>
               </label>
-              <button
-                type="button"
-                className="secondary-action"
-                disabled={busy}
-                onClick={() => changeQueue(queueStatus)}
-              >
-                Refresh reports
-              </button>
               {canCreate && <button type="button" className="secondary-action" disabled={busy}
                 onClick={() => choose(null, "publish")}>Add a new incident</button>}
             </div>

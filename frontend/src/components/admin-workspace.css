@@ -288,20 +288,52 @@ body:has(.workspace), body:has(.workspace-loading) {
 }
 .fact-list dt, .coverage-list dt { color: var(--text-secondary); font-size: 13px; font-weight: 500; }
 .fact-list dd, .coverage-list dd { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
-.allowance {
-  display: block;
-  height: 4px;
-  margin-top: 8px;
-  border-radius: 99px;
-  background: #d7e3ee;
-}
-.allowance i {
-  display: block;
-  height: 100%;
-  width: var(--used, 0%);
-  border-radius: inherit;
-  background: var(--accent);
-}
+.usage-panel { display: grid; gap: 16px; }
+.usage-panel h3 { margin-top: 4px; }
+.usage-meters { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.usage-meter { min-width: 0; }
+.usage-meter-head { display: grid; justify-items: start; gap: 2px; }
+.usage-meter-head span { color: var(--text-secondary); font-size: 13px; font-weight: 500; }
+.usage-meter-head strong { color: var(--navy); font-size: 22px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.usage-meter-head strong.metric-text { font-size: 15px; line-height: 1.35; font-variant-numeric: normal; }
+.usage-meter p, #usage-table-note, .usage-chart figcaption { color: var(--text-secondary); font-size: 13px; font-weight: 400; line-height: 1.45; }
+.usage-meter p, #usage-table-note { margin: 8px 0 0; }
+.usage-chart figcaption { margin: 0; }
+.usage-slots { display: flex; gap: 6px; margin-top: 10px; }
+.usage-slots i { flex: 1; height: 10px; border-radius: 99px; background: var(--neutral-bg); }
+.usage-slots i.is-used { background: var(--primary); }
+.usage-slots i.is-over { background: var(--warning); }
+.usage-track { height: 10px; margin-top: 10px; border-radius: 99px; background: var(--neutral-bg); overflow: hidden; }
+.usage-track i { display: block; height: 100%; border-radius: inherit; background: var(--primary); }
+.usage-track i.is-over { background: var(--danger); }
+.usage-chart { --usage-scale: 72px; display: grid; gap: 12px; margin: 0; }
+.usage-chart-body { display: grid; grid-template-columns: var(--usage-scale) minmax(0, 1fr); gap: 8px; align-items: start; }
+.usage-scale { position: relative; height: 168px; margin: 1px 0; color: var(--text-secondary); font-size: 12px; font-weight: 500; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.usage-scale span { position: absolute; right: 0; transform: translateY(-50%); white-space: nowrap; }
+.usage-plot-wrap { min-width: 0; display: grid; gap: 8px; align-content: start; }
+.usage-plot { position: relative; min-height: 168px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); overflow: hidden; }
+.usage-plot svg { width: 100%; height: 168px; display: block; }
+.usage-chart line { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.usage-chart line.is-warning { stroke: var(--warning); stroke-dasharray: 4 3; }
+.usage-chart rect.is-estimate { fill: var(--primary); }
+.usage-chart rect.is-partial { fill: var(--primary-light); stroke: var(--accent); stroke-width: 1.5; }
+.usage-chart circle.is-missing { fill: var(--surface); stroke: var(--text-secondary); stroke-width: 1.5; }
+/* Between the top and middle grid lines, so the message is not crossed by a stroke. */
+.usage-empty { position: absolute; left: 50%; top: 28%; transform: translate(-50%, -50%); max-width: calc(100% - 32px); margin: 0; padding: 2px 8px; background: var(--background); color: var(--text-secondary); font-size: 14px; font-weight: 400; line-height: 1.4; text-align: center; }
+.usage-axis { display: flex; gap: 4px; }
+.usage-axis span { flex: 1; min-width: 0; color: var(--text-secondary); font-size: 12px; font-weight: 500; line-height: 1.3; text-align: center; }
+.usage-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 0 0 0 calc(var(--usage-scale) + 8px); padding: 0; list-style: none; }
+.usage-legend li { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 12px; font-weight: 500; }
+.usage-legend i { width: 12px; height: 12px; border-radius: 2px; }
+.usage-legend i.is-estimate { background: var(--primary); }
+.usage-legend i.is-partial { background: var(--primary-light); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.usage-legend i.is-missing { border-radius: 99px; background: var(--surface); box-shadow: inset 0 0 0 1.5px var(--text-secondary); }
+.usage-legend i.is-warning { width: 14px; height: 0; border-radius: 0; border-top: 2px dashed var(--warning); background: transparent; }
+.usage-table { min-width: 760px; }
+.token-share { display: flex; align-items: center; gap: 8px; }
+.token-bar { display: flex; flex: 0 0 72px; width: 72px; height: 8px; border-radius: 99px; overflow: hidden; background: var(--neutral-bg); }
+.token-bar .is-input { background: var(--primary); }
+.token-bar .is-output { background: var(--accent); }
 
 .workspace-main :is(label) {
   display: grid;
@@ -500,6 +532,7 @@ body:has(.workspace), body:has(.workspace-loading) {
   .admin-account p { display: none; }
   .workspace-main { padding: 16px 12px 32px; }
   .admin-account { align-items: stretch; }
+  .usage-meters { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
   .fact-list div, .coverage-list div { grid-template-columns: 1fr; }
