@@ -153,6 +153,21 @@ def test_deferred_leads_survive_candidate_cap_and_a_failed_search(monitor):
     assert failed["coverage"]["deferredLeads"][0]["title"] == "Second fictional port incident"
 
 
+def test_unmatched_evidence_does_not_count_a_discovered_lead_twice(monitor):
+    factory, settings = monitor
+    fresh = discovery()
+    fresh["candidates"][0]["sourceUrls"] = [URL_B]
+    verified = verification()
+    verified["candidates"][0]["fields"]["title"] = "Unrelated report"
+    verified["candidates"][0]["sources"] = verified["candidates"][0]["sources"][:1]
+    result = run_monitor_once(factory, settings, client=FakeClient(search(fresh),
+        search(query="shipping ransomware"), response(verified, urls=[URL_A], opened=True)))
+    assert result["status"] == "completed" and result["candidatesCreated"] == 0
+    audit = result["coverage"]
+    assert len(audit["unmatchedFollowups"]) == 1
+    assert audit["verification"]["leadsDeferred"] == len(audit["deferredLeads"]) == 1
+
+
 def test_renamed_followup_is_quarantined_instead_of_creating_a_duplicate(monitor):
     factory, settings = monitor
     with factory.begin() as session:
@@ -168,6 +183,7 @@ def test_renamed_followup_is_quarantined_instead_of_creating_a_duplicate(monitor
     assert result["status"] == "completed" and result["candidatesCreated"] == 0
     assert result["coverage"]["unmatchedFollowups"][0]["title"] == "A different headline for the same port attack"
     assert result["coverage"]["verification"]["leadsDeferred"] == 1
+    assert result["coverage"]["deferredLeads"] == []
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(Candidate)) == 1
         assert session.scalar(select(Candidate)).verification_status == "needs_review"

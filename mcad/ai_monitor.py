@@ -1911,7 +1911,7 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
         tokens_per_lead = max(3000, 9000 // len(selected))
         payloads = [_request(settings.ai_verification_model, verification_prompt(group), VERIFICATION_SCHEMA,
             "maritime_verification", budget, len(group) * tokens_per_lead) for group, budget in groups]
-        remaining = set(range(fresh_slots))
+        remaining = set(range(len(selected)))
         failed = []
         completed = 0
 
@@ -1932,11 +1932,14 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             _save_coverage(factory, run_id, coverage)
 
         def update_queue(current, outstanding):
-            queue = _merge_leads([*deferred, *held, *(selected[index] for index in sorted(outstanding))])
+            # Existing drafts live in the review table. Unmatched evidence
+            # belongs to this audit and is not another unit of queued work.
+            unresolved = [selected[i] for i in sorted(outstanding) if i < fresh_slots]
+            queue = _merge_leads([*deferred, *held, *unresolved])
             current["deferredLeads"] = queue
             verification = current["verification"]
             verification["leadsDeferred"] = (len(queue) + len(followups) - followup_slots
-                + len(current.get("unmatchedFollowups", [])))
+                + sum(i >= fresh_slots for i in outstanding))
 
         with closing(verification_results(client, payloads, deadline=run_started + LEASE_SECONDS - 105,
                                           ensure_enabled=verify_enabled, record_started=record_started)) as results:

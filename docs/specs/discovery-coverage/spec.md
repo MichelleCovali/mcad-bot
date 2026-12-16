@@ -93,6 +93,8 @@ When identity or source collisions prevent a safe save, retain the evidence
 and apply the existing retry cooldown. Intentional duplicates and reviewer
 decisions remain protected. Give leads with corroboration opportunities a
 chance in the first verification group while continuing to drain older work.
+Count each unresolved lead once in the operator view. Evidence that could
+not be associated with an input remains available without inflating the queue.
 
 Agreed update reliability extension, 24 November: new reporting must be matched to
 the same archived event despite a rewritten headline or incomplete model date fields,
