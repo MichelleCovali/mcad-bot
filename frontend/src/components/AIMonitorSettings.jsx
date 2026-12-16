@@ -45,12 +45,37 @@ const passNames = { primary: "Primary search", gap_check: "Follow-up search for 
 const passStatuses = {
   pending: "Not started", running: "In progress", completed: "Completed",
   failed: "Failed", skipped_budget: "Not performed: tool budget",
+  skipped_provider: "Skipped because OpenAI blocked requests",
   reused: "Reused saved search; no new web discovery",
 };
 const verificationStatuses = {
-  pending: "Not started", running: "In progress", completed: "Completed",
+  pending: "Not started", running: "In progress", completed: "Completed", partial: "Partial results saved",
   not_needed: "No candidates required verification", failed: "Failed",
+  skipped_provider: passStatuses.skipped_provider,
 };
+
+function runIssue(run) {
+  const coverage = run?.coverage;
+  const issues = [];
+  if (run?.status === "interrupted") issues.push("The latest search was interrupted.");
+  if (run?.status === "failed") issues.push("The latest search failed.");
+  if (run?.status === "completed") {
+    if (coverage?.verification?.status === "partial") issues.push("The latest search finished with partial verification.");
+    if (coverage?.providerMessage) {
+      if (Array.isArray(coverage.passes) && coverage.passes.some((pass) => pass?.status === "failed")) {
+        issues.push("A discovery pass failed during the latest search.");
+      }
+      if (coverage.verification?.locationLookup === "failed") issues.push("The latest location lookup failed.");
+    }
+  }
+  if (!issues.length) return "";
+  return [...issues, coverage?.providerMessage || run.error].filter(Boolean).join(" ");
+}
+
+export function LatestRunNotice({ status }) {
+  const issue = runIssue(status?.runs?.[0]);
+  return issue ? <p className="inline-error" role="alert">{issue}</p> : null;
+}
 
 function SearchQueries({ queries }) {
   const recorded = recordedText(queries);
@@ -109,6 +134,8 @@ export function RunSearchCoverage({ coverage }) {
   const completed = new Set(passes.filter((pass) => pass?.status === "completed").map((pass) => pass.name));
   const completedCount = ["primary", "gap_check"].filter((name) => completed.has(name)).length;
   const verification = coverage.verification || {};
+  const groups = Array.isArray(verification.batches)
+    ? verification.batches.filter((group) => group && typeof group === "object") : [];
   const reuse = coverage.resourceReuse;
   const limitations = recordedText(coverage.limitations);
   return <details className="workspace-card workspace-disclosure">
@@ -120,6 +147,13 @@ export function RunSearchCoverage({ coverage }) {
       <SearchQueries queries={pass.queries} />
     </section>)}
     <p>Verification: {recordedCount(verification.leadsSelected)} leads selected · {recordedCount(verification.leadsDeferred)} deferred · {recordedCount(verification.recheckedReports)} existing drafts rechecked · {recordedCount(verification.updatedReports)} drafts updated.</p>
+    {groups.length > 0 && <section aria-label="Verification groups">
+      <h4>Verification groups</h4>
+      <p>{groups.filter((group) => group.status === "completed").length} of {groups.length} groups completed · {groups.filter((group) => group.status === "failed").length} failed</p>
+      <ol>{groups.map((group, index) => <li key={index}>
+        <strong>{verificationStatuses[group.status] || "Not recorded"}</strong> · {recordedCount(group.leadsSelected)} {group.leadsSelected === 1 ? "lead" : "leads"} selected · up to {recordedCount(group.maxToolCalls)} web actions
+      </li>)}</ol>
+    </section>}
     {reuse && <section aria-label="Research reuse">
       <h4>Research reuse</h4>
       <p>{recordedCount(reuse.skippedLeads)} repeated leads skipped before verification · {recordedCount(reuse.knownResources)} previously checked pages and {recordedCount(reuse.knownQueries)} earlier queries available to this run.</p>
@@ -155,6 +189,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
   async function refresh() {
     setBusy(true);
     setError("");
+    setMessage("");
     try { accept(await client.aiStatus()); }
     catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
@@ -186,16 +221,15 @@ export function AIMonitorSettings({ client, onRunComplete }) {
     setMessage("");
     try {
       const result = await client.runAI();
-      const failed = ["failed", "interrupted"].includes(result.status);
-      if (failed) setError(result.error || `The search run ${result.status}. Review the run history below.`);
-      else setMessage(result.candidatesCreated > 0
+      const issue = runIssue(result);
+      if (!issue) setMessage(result.candidatesCreated > 0
         ? `Search run finished. ${result.candidatesCreated} drafts added for human review.`
         : "Search run finished. No new drafts were added in this run. Check the recorded searches and remaining gaps below.");
       try {
         accept(await client.aiStatus());
         await onRunComplete?.();
       } catch (failure) {
-        setError(`${failed ? `The search run ${result.status}. ` : "The search run finished. "}The view could not refresh. ${failure.message}`);
+        setError(`${issue || "The search run finished."} The view could not refresh. ${failure.message}`);
       }
     } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
@@ -205,6 +239,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
     <section className="ai-monitor-settings">
       {error && <p className="inline-error" role="alert">{error}</p>}
       {message && <p className="success-message" role="status">{message}</p>}
+      <LatestRunNotice status={status} />
       {!status ? (
         <div>
           <p>{error ? "AI settings are unavailable. Report review remains available." : "Loading saved monitor settings…"}</p>

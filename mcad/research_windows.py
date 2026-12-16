@@ -11,6 +11,7 @@ from .models import AIRun
 
 
 MAX_CATCHUP_HOURS = 24
+MIN_RETRY_SPAN = timedelta(hours=1)
 
 
 def _timestamp(value):
@@ -45,7 +46,7 @@ def _attempt_interval(run, now):
         return None
     if run.status not in {"running", "completed", "failed", "interrupted"}:
         return None
-    if audit.get("exactReportingWindow") or any(audit.get(key) for key in (
+    if audit.get("exactReportingWindow") or audit.get("windowMode") == "exact" or any(audit.get(key) for key in (
             "replayed", "reusedDiscovery", "reusedDiscoveryRunId", "replayedFromRunId")):
         return None
     notes = _limitations(audit)
@@ -57,22 +58,24 @@ def _attempt_interval(run, now):
     return start, end
 
 
-def _discovery_interval(run, now):
+def _completed_passes(audit):
+    passes = audit.get("passes")
+    if not isinstance(passes, list) or len(passes) != 2:
+        return []
+    if not all(isinstance(item, dict) and item.get("status") == "completed" for item in passes):
+        return []
+    if {item.get("name") for item in passes} != {"primary", "gap_check"}:
+        return []
+    return passes
+
+
+def _discovery_interval(run, attempted, passes):
     """Accept recorded, non-replayed discovery; never infer success from run status."""
-    accepted = _attempt_interval(run, now)
-    if accepted is None or run.status not in {"completed", "failed", "interrupted"}:
-        return None
     audit = run.coverage
     limitations = audit.get("limitations", [])
     if not isinstance(limitations, list) or any(not isinstance(value, str) for value in limitations):
         return None
-    passes = audit.get("passes")
-    if not isinstance(passes, list) or len(passes) != 2 or not all(isinstance(item, dict) for item in passes):
-        return None
-    if {item.get("name") for item in passes} != {"primary", "gap_check"}:
-        return None
-    if any(item.get("status") != "completed" or item.get("candidateLimitReached")
-            for item in passes):
+    if any(item.get("candidateLimitReached") for item in passes):
         return None
     primary, gap = (_queries(next(item for item in passes if item["name"] == name))
         for name in ("primary", "gap_check"))
@@ -91,7 +94,7 @@ def _discovery_interval(run, now):
             eligible is True and isinstance(audit.get("deferredLeads"), list)
             and audit["deferredLeads"]):
         return None
-    return accepted
+    return attempted
 
 
 def plan_window(factory, now, runs_per_day, exclude_run_id=None):
@@ -99,8 +102,8 @@ def plan_window(factory, now, runs_per_day, exclude_run_id=None):
 
     Persist the returned window and ``discoveryCheckpointEligible`` on the run
     audit after BOTH discovery passes and their recoverable queue are saved.
-    A day of downtime is processed per run, with the normal overlap, rather than
-    silently moving the lower bound forward and forgetting the missing period.
+    Catch up by at most one day per run. A saturated interval is retried in
+    smaller slices without advancing past the first unsearched instant.
     """
     if not isinstance(now, datetime):
         raise ValueError("The research clock must be a datetime.")
@@ -112,30 +115,48 @@ def plan_window(factory, now, runs_per_day, exclude_run_id=None):
     overlap = max(1, min(2, interval / 4))
     checkpoint = None
     first_attempt_start = None
+    retry_end = None
     with factory() as session:
         statement = select(AIRun).where(AIRun.started_at <= now).order_by(AIRun.started_at, AIRun.id)
         if exclude_run_id is not None:
             statement = statement.where(AIRun.id != exclude_run_id)
         for run in session.scalars(statement.execution_options(yield_per=100)):
             attempted = _attempt_interval(run, now)
+            if not attempted:
+                continue
             # Before automatic windows existed, a failed run could request a
             # speculative seven-day lookback. That legacy setting must not pin
             # the new collector to a week of historical catchup on first use.
             # Genuine automatic attempts retain their original range on retry.
-            audit = run.coverage if isinstance(run.coverage, dict) else {}
+            audit = run.coverage
             automatic_attempt = audit.get("windowMode") in {"bootstrap", "incremental", "catchup"} or isinstance(
                 audit.get("discoveryCheckpointEligible"), bool)
-            if attempted and checkpoint is None and automatic_attempt:
+            if checkpoint is None and automatic_attempt:
                 first_attempt_start = min(first_attempt_start, attempted[0]) if first_attempt_start else attempted[0]
-            accepted = _discovery_interval(run, now)
+            passes = _completed_passes(audit)
+            if run.status == "running" or not passes:
+                continue
+            # A full result page can pin an automatic scan to the same day.
+            # Bisect only the unsearched span. A later outage must preserve
+            # this bound until an eligible pair advances the checkpoint.
+            if automatic_attempt and any(item.get("candidateLimitReached") is True for item in passes):
+                boundary = checkpoint or first_attempt_start
+                start, end = attempted
+                same_checkpoint = "checkpointAt" not in audit or _timestamp(audit["checkpointAt"]) == checkpoint
+                if same_checkpoint and start <= boundary < end:
+                    shortened = min(end, boundary + max(MIN_RETRY_SPAN, (end - boundary) // 2))
+                    retry_end = min(retry_end, shortened) if retry_end else shortened
+                continue
+            accepted = _discovery_interval(run, attempted, passes)
             if not accepted:
                 continue
             start, end = accepted
             # A newer audit which starts after the checkpoint cannot prove the
             # intervening period was searched. Catch that gap up first.
-            if (checkpoint is None and (first_attempt_start is None or start <= first_attempt_start)) or (
-                    checkpoint is not None and start <= checkpoint):
-                checkpoint = max(checkpoint, end) if checkpoint else end
+            boundary = checkpoint or first_attempt_start
+            if boundary is None or start <= boundary < end:
+                checkpoint = end
+                retry_end = None
     if checkpoint is None:
         start = min(now.replace(hour=0, minute=0, second=0, microsecond=0),
             now - timedelta(hours=interval + overlap))
@@ -147,5 +168,11 @@ def plan_window(factory, now, runs_per_day, exclude_run_id=None):
         start = checkpoint - timedelta(hours=overlap)
         end = min(now, checkpoint + timedelta(hours=MAX_CATCHUP_HOURS))
         mode = "catchup" if end < now else "incremental"
+    if retry_end is not None and retry_end < end:
+        end = retry_end
+        mode = "catchup"
+        if checkpoint is not None:
+            overlap = min(overlap, (end - checkpoint).total_seconds() / 3600)
+            start = checkpoint - timedelta(hours=overlap)
     return {"window_start": start, "window_end": end, "checkpoint": checkpoint,
         "mode": mode, "overlap_hours": overlap, "scheduled_interval_hours": interval}

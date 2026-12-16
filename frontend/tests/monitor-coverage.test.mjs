@@ -6,6 +6,7 @@ import { createServer } from "vite";
 
 let server;
 let DailySearchCoverage;
+let LatestRunNotice;
 let RunSearchCoverage;
 let AutomaticReportingWindow;
 let monitorSettingsDraft;
@@ -19,13 +20,66 @@ before(async () => {
     esbuild: { jsx: "automatic" },
     optimizeDeps: { noDiscovery: true, entries: [] },
   });
-  ({ DailySearchCoverage, RunSearchCoverage, AutomaticReportingWindow, monitorSettingsDraft } = await server.ssrLoadModule(
+  ({ DailySearchCoverage, LatestRunNotice, RunSearchCoverage, AutomaticReportingWindow, monitorSettingsDraft } = await server.ssrLoadModule(
     "/src/components/AIMonitorSettings.jsx",
   ));
   ({ UsagePanel } = await server.ssrLoadModule("/src/components/UsagePanel.jsx"));
 });
 
 after(async () => { await server?.close(); });
+
+function noticeFor(...runs) {
+  return renderToStaticMarkup(createElement(LatestRunNotice, { status: { effectiveEnabled: true, runs } }));
+}
+
+test("the latest failed search shows its safe provider message even with scheduling enabled", () => {
+  const html = noticeFor({
+    status: "failed", error: "Generic failure",
+    coverage: { providerError: "credit_balance_exhausted", providerMessage: "OpenAI credits are exhausted. Check billing." },
+  });
+  assert.match(html, /role="alert"/);
+  assert.match(html, /The latest search failed\. OpenAI credits are exhausted\. Check billing\./);
+  assert.doesNotMatch(html, /Generic failure|credit_balance_exhausted/);
+});
+
+test("legacy failures and interruptions retain their recorded reason without guessing a billing problem", () => {
+  const prior = { status: "failed", coverage: { providerMessage: "Check billing." } };
+  const legacy = noticeFor({ status: "failed", error: "The AI research run failed validation." }, prior);
+  assert.match(legacy, /The latest search failed\. The AI research run failed validation\./);
+  assert.doesNotMatch(legacy, /billing|OpenAI|credits/i);
+  assert.match(noticeFor({ status: "interrupted" }), /The latest search was interrupted/);
+});
+
+test("no alert appears for missing history, a running search or a successful retry", () => {
+  const prior = { status: "failed", error: "The request timed out." };
+  assert.equal(noticeFor(), "");
+  assert.equal(noticeFor({ status: "running" }, prior), "");
+  assert.equal(noticeFor({ status: "completed", candidatesCreated: 0 }, prior), "");
+});
+
+test("a completed run distinguishes a failed discovery pass from a failed location lookup", () => {
+  const coverage = { providerError: "timeout", providerMessage: "The OpenAI request timed out." };
+  const discovery = noticeFor({ status: "completed", coverage: {
+    ...coverage, passes: [{ status: "completed" }, { status: "failed" }], verification: { status: "not_needed" },
+  } });
+  assert.match(discovery, /A discovery pass failed during the latest search\. The OpenAI request timed out\./);
+  assert.doesNotMatch(discovery, /search failed|location lookup/);
+  const location = noticeFor({ status: "completed", coverage: {
+    ...coverage, verification: { status: "completed", locationLookup: "failed" },
+  } });
+  assert.match(location, /location lookup failed\. The OpenAI request timed out\./);
+  assert.doesNotMatch(location, /search failed|discovery pass|partial verification/);
+});
+
+test("provider-blocked discovery and verification are visible and distinct from a spent tool allowance", () => {
+  const html = renderToStaticMarkup(createElement(RunSearchCoverage, { coverage: {
+    passes: [{ name: "primary", status: "failed" }, { name: "gap_check", status: "skipped_provider" }],
+    verification: { status: "skipped_provider" },
+  } }));
+  assert.match(html, /Follow-up search for omissions: Skipped because OpenAI blocked requests/);
+  assert.match(html, /source verification: Skipped because OpenAI blocked requests/);
+  assert.doesNotMatch(html, /tool budget|No candidates required verification/);
+});
 
 test("daily search checks keep unfinished and unaudited work visible without claiming complete incident coverage", () => {
   const html = renderToStaticMarkup(createElement(DailySearchCoverage, {
@@ -78,9 +132,33 @@ test("completed searches expose their queries while preserving the shared allowa
   }));
   assert.match(html, /2 of 2 discovery passes completed/);
   assert.match(html, /No candidates required verification/);
+  assert.doesNotMatch(html, /Verification groups/);
   assert.match(html, /interferencia GPS buques/);
   assert.match(html, /share the run’s tool allowance/);
   assert.match(html, /do not establish complete coverage of the open web/);
+});
+
+test("partial verification shows group outcomes without reporting failure for the entire search", () => {
+  const coverage = {
+    passes: [], providerError: "timeout", providerMessage: "Source checks timed out.",
+    verification: {
+      status: "partial", leadsSelected: 3, leadsDeferred: 1, recheckedReports: 0, updatedReports: 0,
+      batches: [
+        { leadsSelected: 2, maxToolCalls: 9, status: "completed" },
+        { leadsSelected: 1, maxToolCalls: 5, status: "failed", error: "Timeout for response resp_group_test" },
+      ],
+    },
+  };
+  const notice = noticeFor({ status: "completed", coverage });
+  assert.match(notice, /partial verification\. Source checks timed out\./);
+  assert.doesNotMatch(notice, /search failed|resp_group_test/);
+  const html = renderToStaticMarkup(createElement(RunSearchCoverage, { coverage }));
+  assert.match(html, /source verification: Partial results saved/);
+  assert.match(html, /Verification groups/);
+  assert.match(html, /1 of 2 groups completed · 1 failed/);
+  assert.match(html, /Completed<\/strong> · 2 leads selected · up to 9 web actions/);
+  assert.match(html, /Failed<\/strong> · 1 lead selected · up to 5 web actions/);
+  assert.doesNotMatch(html, /resp_group_test/);
 });
 
 test("legacy runs and absent coverage counts are unknown rather than successful zero-incident checks", () => {

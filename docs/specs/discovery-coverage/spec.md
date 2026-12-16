@@ -64,6 +64,36 @@ the automatic window and shows reuse statistics without a manual lookback contro
 
 ## Verification
 
+Agreed 7 December: prevent one slow verification request from stalling every lead.
+Verify groups of at most two leads within the existing per-run action allowance.
+Use bounded background Responses for long verification and record each group's
+outcome, returned usage and evidence as it becomes available. Recover unfinished
+leads from the durable queue, and distinguish partial verification from a completed
+check. A pause must block new paid requests. Keep the existing independent-source,
+review and Telegram gates. For discovery, consolidate rewritten headlines only
+when evidence points to the same event, retain the original date and material
+developments, and do not treat unrelated stories on a shared digest as one event.
+Retain late and deferred reports across failures. Expand the bounded deferred queue
+to 60 entries and process unattempted leads ahead of retrying leads. Validate these paths using
+isolated replay and a separately researched public comparison before claiming
+an improvement in live coverage.
+
+Search recovery, 16 December. Distinguish an exhausted provider balance,
+access restrictions, a temporary rate limit and timeouts from a search with no
+matching events. Keep error text safe for administrators. Stop new submissions
+for the current run after a confirmed account block. Preserve existing leads,
+independent-source requirements, human review, quotas and the saved schedule.
+Keep earlier paid attempts in the ledger. Do not silently substitute a different
+billing account or move the discovery window past unsearched time.
+Keep all unique, grounded links when grouping a lead. Limit the evidence sent
+in a model request separately from the evidence kept for a later retry.
+An interrupted run must retain selected and deferred leads, including items
+beyond the model input limit. Missing queue data cannot clear prior work.
+When identity or source collisions prevent a safe save, retain the evidence
+and apply the existing retry cooldown. Intentional duplicates and reviewer
+decisions remain protected. Give leads with corroboration opportunities a
+chance in the first verification group while continuing to drain older work.
+
 Agreed update reliability extension, 24 November: new reporting must be matched to
 the same archived event despite a rewritten headline or incomplete model date fields,
 using original source identity, affected entity and compatible event chronology.
@@ -123,3 +153,5 @@ boundaries, honest UTC reporting, retained usage on errors, followup identity an
 concurrent reviewer protection, and minimum-source publication gates. Run existing
 backend, PostgreSQL, frontend and container checks. Use only separate test credentials
 for an explicitly bounded local live check; retain missing provider usage as unknown.
+
+Repeated candidate saturation must not pin catch-up to the same full day forever. Retry a smaller continuous interval from the same checkpoint without skipping any time, adding runs or overriding the saved limits.
