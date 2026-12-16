@@ -72,5 +72,7 @@ one early verification slot for a lead with multiple origins and a reported
 development. Keep the remaining slots in queue order. Resolve ambiguous
 matches inside the transaction that saves the batch, preserving the original
 lead, verified evidence and retry fingerprint when identity is uncertain.
+Calculate deferred counts from the saved queue and outstanding draft checks.
+Do not treat unassociated evidence as an additional lead.
 
 On a candidate-limited automatic pass shorten only the next interval from the last confirmed checkpoint. Keep the saved lower boundary, ignore replays and unrelated attempts, and restore the usual horizon after a complete pair. Provider failures cannot advance the window.

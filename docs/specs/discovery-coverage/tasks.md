@@ -2,6 +2,7 @@
 
 ## Search recovery, 16 December
 
+- [x] Check that an unmatched new lead counts once and an unmatched draft stays outside the discovery queue. The original test reported two for one saved lead. Both cases now pass, along with 488 backend tests and 23 subtests.
 - [x] Check pause, setup failure, explicit empty queues and restart with more than 60 leads. Inspect saved URLs and prompt size.
 - [x] Check that an update with multiple sites can reach the first group while the oldest lead keeps its place. Check fingerprint alignment.
 - [x] Simulate a source or identity collision alongside a valid draft. Check that the ambiguous item and its evidence remain, unchanged retries cool down and eligible siblings save once.
