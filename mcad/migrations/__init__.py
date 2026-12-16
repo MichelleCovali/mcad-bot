@@ -17,6 +17,7 @@ from .v0011_research_coverage import upgrade as research_coverage
 from .v0012_research_resources import upgrade as research_resources
 
 from .v0013_edit_history import upgrade as edit_history
+from .v0014_telegram_missed import upgrade as telegram_missed
 
 MIGRATIONS = [
     (1, initial_schema),
@@ -32,6 +33,7 @@ MIGRATIONS = [
     (11, research_coverage),
     (12, research_resources),
     (13, edit_history),
+    (14, telegram_missed),
 ]
 
 def migrate(engine):

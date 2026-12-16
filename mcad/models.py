@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -276,6 +276,18 @@ class WorkerState(Base):
     __tablename__ = "worker_state"
     name: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class TelegramMissedEvent(Base):
+    """Unverified links submitted for later review, independent of subscription."""
+    __tablename__ = "telegram_missed_events"
+    __table_args__ = (UniqueConstraint("sender_id", "url_hash", name="uq_telegram_missed_sender_url"),)
+    update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    sender_id: Mapped[str] = mapped_column(String(24))
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    source_url: Mapped[str] = mapped_column(Text)
+    url_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
 class AIConfig(Base):
