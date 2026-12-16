@@ -174,3 +174,18 @@ when there is a checked pair of independent supporting origins. Send an incident
 source link. Preserve opt-in, private review routing, duplicate suppression,
 human publication, and the exclusion of conflicting reports, updates and imports.
 No automatic reactivation or retrospective broadcast is authorized.
+
+## Verification response limits and manual progress
+
+Production verification showed a truncated two-report response and a long
+manual search outliving its HTTP connection. The client rollout needs manual
+searches to return a tracked run promptly and to display its progress without
+starting a second search. Preserve the existing synchronous API for callers
+that do not opt in. Keep authentication, daily and tool limits, the worker
+lease, stop controls, strict source checks and review-only publication intact.
+Do not reuse incomplete model text or grant credit for an unobserved citation.
+
+A slow verification must continue beyond the old eight-minute cutoff when
+there is time left in the run. Keep unfinished leads available for the next
+attempt. A crashed worker must not block the manual search button once its
+database lease expires. Never restart a paid search based on a status read.

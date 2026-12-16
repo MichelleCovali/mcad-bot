@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, LargeZipFile
 from xml.etree.ElementTree import ParseError
 
-from fastapi import Body, Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -430,10 +430,16 @@ def create_app(settings=None, engine=None):
         except AIUnavailable as error:
             raise HTTPException(409, str(error)) from None
 
-    @app.post("/api/admin/ai-monitor/runs", dependencies=[Depends(require_admin)])
-    def request_ai_run():
-        from .ai_monitor import AIUnavailable, run_monitor_once
+    @app.post("/api/admin/ai-monitor/runs", dependencies=[Depends(require_admin)],
+              responses={202: {"description": "Manual search reserved for background processing."}})
+    def request_ai_run(background_tasks: BackgroundTasks, background: bool = False):
+        from .ai_monitor import AIUnavailable, _claim, run_monitor_once
         try:
+            if background:
+                # Reserve the quota slot and lease before acknowledging the request.
+                claim = _claim(factory, settings, "manual")
+                background_tasks.add_task(run_monitor_once, factory, settings, trigger="manual", _claimed=claim)
+                return JSONResponse(status_code=202, content={"id": claim[0], "status": "running"})
             # A sync FastAPI endpoint runs in its thread pool. Merely reading or
             # saving settings never calls this entry point or the Responses API.
             return run_monitor_once(factory, settings, trigger="manual")

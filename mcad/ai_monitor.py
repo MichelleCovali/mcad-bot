@@ -30,7 +30,7 @@ from .research_journal import journal_context, record_response_resources
 from .research_errors import AIResponseError, failed_response, rejected_request
 
 
-LEASE_SECONDS = 900
+LEASE_SECONDS = 30 * 60
 LEASE_NAME = "ai_monitor_run"
 MAX_PROMPT_BACKLOG = 60
 SETTING_FIELDS = {"enabled", "runsPerDay", "lookbackHours", "maxCandidates", "maxToolCalls", "costRates", "dailyWarningUsd", "scopeFocus"}
@@ -167,6 +167,13 @@ def run_dict(run):
         "coverage": run.coverage or {}}
 
 
+def _visible_run(run, lease, now):
+    result = run_dict(run)
+    if run.status == "running" and (not lease or lease.owner != run.id or lease.expires_at <= now):
+        result.update(status="interrupted", error="A previous run stopped before completion.")
+    return result
+
+
 def get_monitor_status(factory, settings):
     now = utcnow()
     # A separate read avoids opening a nested transaction on SQLite's shared connection.
@@ -176,6 +183,7 @@ def get_monitor_status(factory, settings):
     with factory.begin() as session:
         config = _config(session)
         runs = list(session.scalars(select(AIRun).order_by(AIRun.started_at.desc()).limit(20)))
+        lease = session.get(WorkerLease, LEASE_NAME)
         server_enabled, key_configured = bool(settings.enable_ai_search), bool(settings.openai_api_key)
         effective = server_enabled and key_configured and config.enabled
         reason = "AI search is blocked by the server switch." if not server_enabled else "An OpenAI API key is not configured." if not key_configured else "AI search is paused in settings." if not config.enabled else None
@@ -206,7 +214,7 @@ def get_monitor_status(factory, settings):
                 "warning": bool(threshold and estimated_today >= threshold)},
             "discoveryModel": settings.ai_discovery_model, "verificationModel": settings.ai_verification_model,
             "nextRunAt": iso(next_run) if effective else None,
-            "runs": [run_dict(run) for run in runs], "automaticPublication": False,
+            "runs": [_visible_run(run, lease, now) for run in runs], "automaticPublication": False,
             "coverageToday": coverage_today(session, today_runs, now)}
 
 
@@ -372,6 +380,9 @@ def _response_result(response, schema):
     if failure:
         raise failure
     if not isinstance(response, dict) or response.get("status") != "completed":
+        details = response.get("incomplete_details") if isinstance(response, dict) else None
+        if isinstance(details, dict) and details.get("reason") == "max_output_tokens":
+            raise AIResponseError("The model reached its output token limit before completing the report.")
         raise AIResponseError("The model response was incomplete.")
     texts, urls, opened_urls, calls = [], set(), set(), 0
     for item in response.get("output", []):
@@ -630,7 +641,9 @@ def _claim(factory, settings, trigger):
         latest = session.scalar(select(func.max(AIRun.started_at)))
         if trigger == "scheduled" and latest and latest + timedelta(days=1 / config.runs_per_day) > now:
             raise AIUnavailable("The next scheduled AI search is not due yet.")
-        session.execute(update(AIRun).where(AIRun.status == "running", AIRun.started_at < now - timedelta(seconds=LEASE_SECONDS)).values(
+        # We now own the singleton lease. Never infer an old lease's lifetime
+        # from this deployment's settings.
+        session.execute(update(AIRun).where(AIRun.status == "running").values(
             status="interrupted", finished_at=now, error="A previous run stopped before completion."))
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         used = session.scalar(select(func.count()).select_from(AIRun).where(AIRun.started_at >= day_start))
@@ -638,7 +651,7 @@ def _claim(factory, settings, trigger):
             raise AIUnavailable("The configured daily run limit has been reached.")
         from .prompt_learning import active_prompt
         prompt = active_prompt(session)
-        run = AIRun(trigger=trigger, started_at=now, prompt_version_id=prompt["versionId"])
+        run = AIRun(id=owner, trigger=trigger, started_at=now, prompt_version_id=prompt["versionId"])
         session.add(run)
         session.flush()
         limits = {"lookback_hours": config.lookback_hours, "max_candidates": config.max_candidates,
@@ -871,6 +884,10 @@ def _proposals(result, research_urls, opened_urls, run_id, now, lookback_hours, 
         except ValueError as error:
             failures.append(error)
     if failures and not proposals:
+        # Only locally defined errors may reach the operator. Never return the
+        # model's text, a URL, a raw field value or a provider error envelope.
+        if isinstance(failures[0], AIResponseError):
+            raise failures[0]
         raise AIResponseError("No researched report passed source and field validation.") from failures[0]
     if failures:
         for proposal in proposals:
@@ -1632,14 +1649,24 @@ def _enrich_verified_location(factory, run_id, proposals, limits, coverage, clie
     ensure_enabled()
 
 
-def run_monitor_once(factory, settings, *, client=None, trigger="manual", reporting_window=None):
-    """Run complementary open-web searches and verification inside one shared budget."""
+def run_monitor_once(factory, settings, *, client=None, trigger="manual", reporting_window=None, _claimed=None):
+    """Run once, reusing an internal reservation for an accepted manual request."""
     from .research_followups import select_followups, record_followup_attempts
     from .verification_batches import allocate_verification, verification_results
     exact_window = _validated_reporting_window(reporting_window, utcnow())
-    run_id, owner, limits = _claim(factory, settings, trigger)
+    run_id, owner, limits = _claimed if _claimed is not None else _claim(factory, settings, trigger)
     run_started = time.monotonic()
     wall_now = utcnow()
+    if _claimed is not None:
+        # A queued HTTP background task can start after a process stall or a
+        # replacement claim. Never spend the newer worker's reservation.
+        with factory.begin() as session:
+            lease = session.get(WorkerLease, LEASE_NAME)
+            run = session.get(AIRun, run_id)
+            if (not lease or lease.owner != owner or lease.expires_at <= wall_now
+                    or run.status != "running"):
+                return _visible_run(run, lease, wall_now)
+            run_started -= max(0, (wall_now - run.started_at).total_seconds())
     budgets = tool_budgets(limits["max_tool_calls"])
     coverage = new_coverage(wall_now, wall_now, budgets)
     try:
@@ -1898,7 +1925,11 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
                 "Prioritize corroboration for every lead before spending any spare actions on coordinates. "
                 "Open the supplied article first, then follow its references and find an independent original account, "
                 "such as an authority or responder statement. Before returning a report, open every exact URL you will "
-                "cite, including background and map sources. Copy exact URLs from successful tool actions. A publisher "
+                "cite, including background and map sources. Copy exact URLs from successful tool actions. "
+                "A link in leads, pendingEvidence, checkedResources or another input is not a verified citation. "
+                "Before finalizing, remove every citation absent from THIS request's web results, including company "
+                "profiles, and omit any fields or map details relying on it. If you have no traceable evidence "
+                "for one lead, omit that lead and finish the other. Do not copy URLs from memory. A publisher "
                 "mentioned by another page is not a citation you opened. If an original is unavailable, cite an opened "
                 "secondary source with attribution or omit the unsupported claim. Never cite a guessed URL. "
                 "Two websites copying one statement or attacker allegation "
@@ -1945,8 +1976,10 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
                 "Keep unreported or inapplicable fields null. Use uncertainties for gaps in incident facts, "
                 "such as an undisclosed affected site, and leave the outcome of coordinate lookup in mapLocation. "
                 "Do not invent dates, coordinates, actor attribution, "
-                "curator QA or reference numbers. Use up to six opened sources per lead, including background sources "
-                "needed for a map point, and short concrete excerpts. "
+                "curator QA or reference numbers. Prefer the two strongest independently opened incident sources. "
+                "Add other opened sources only for distinct facts or a substantiated map point, up to six total "
+                "per lead. Keep summaries compact, excerpts short and concrete and avoid repeating the same claim "
+                "in multiple fields. A list of relayed allegations cannot replace one independent report. "
                 "Return at most maxCandidates for human review."
                 " Reopen the incident evidence needed for this verification even if present in checkedResources. "
                 "Use the journal to avoid revisiting unrelated pages and unchanged background material. "
@@ -1965,12 +1998,15 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
                 "reviewedInstructions": limits["prompt"]["verificationInstructions"],
                 "reviewerFeedback": context["reviewerFeedback"]}, ensure_ascii=False)
         groups = allocate_verification(list(enumerate(selected)), budgets[2])
-        audit["batches"] = [{"status": "pending", "leadsSelected": len(group), "maxToolCalls": budget}
+        # A separate response needs its own reasoning and structured-output
+        # allowance. An unrelated lead in another job must not shrink this job.
+        audit["batches"] = [{"status": "pending", "leadsSelected": len(group), "maxToolCalls": budget,
+                             "maxOutputTokens": 10000 if len(group) == 2 else 9000}
                             for group, budget in groups]
         _save_coverage(factory, run_id, coverage)
-        tokens_per_lead = max(3000, 9000 // len(selected))
         payloads = [_request(settings.ai_verification_model, verification_prompt(group), VERIFICATION_SCHEMA,
-            "maritime_verification", budget, len(group) * tokens_per_lead) for group, budget in groups]
+            "maritime_verification", budget, batch["maxOutputTokens"])
+            for (group, budget), batch in zip(groups, audit["batches"])]
         remaining = set(range(len(selected)))
         failed = []
         completed = 0

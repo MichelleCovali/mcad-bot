@@ -264,3 +264,60 @@ def test_full_queue_survives_failed_verification_and_restart_without_expanding_p
         assert {lead["sourceUrls"][0] for lead in audit["deferredLeads"]} == expected
         assert audit["discoveryCheckpointEligible"]
         assert session.scalar(select(CandidateDelivery)) is None
+
+
+def test_output_limits_are_local_to_each_group_and_failures_preserve_leads(monitor_setup):
+    factory, settings = monitor_setup
+    update_monitor_settings(factory, settings, {"maxToolCalls": 60})
+    leads = [found_at(NOW - timedelta(hours=1))["candidates"][0] for _ in range(5)]
+    for index, lead in enumerate(leads):
+        lead.update(title=f"Fictional checkpoint outage {index}", sourceUrls=[f"https://port.example.net/article/{index}"])
+    seed_checkpoint(factory, NOW - timedelta(hours=2), deferred=leads)
+    truncated = response({"candidates": []}, opened=True)
+    truncated.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+    truncated["usage"].update(output_tokens=6000)
+    missing = verified_at(NOW - timedelta(hours=1))
+    missing["candidates"][0]["sources"][0]["url"] = "https://unobserved.example/private-report"
+    client = FakeClient(search(), search(gap=True), truncated, response(missing, opened=True),
+                        response({"candidates": []}, opened=True))
+    result = run_monitor_once(factory, settings, client=client)
+    audit = result["coverage"]
+    groups = audit["verification"]["batches"]
+    assert [r["max_output_tokens"] for r in client.requests[2:]] == [10000, 10000, 9000]
+    assert [group["maxOutputTokens"] for group in groups] == [10000, 10000, 9000]
+    assert sum(r["max_tool_calls"] for r in client.requests) == 60
+    assert "output token limit" in groups[0]["error"]
+    assert "not present in the verification research trail" in groups[1]["error"]
+    assert "unobserved.example" not in json.dumps(result)
+    assert groups[2]["status"] == "completed" and audit["verification"]["status"] == "partial"
+    assert result["outputTokens"] >= 6000
+    assert {row["title"] for row in audit["deferredLeads"]} == {row["title"] for row in leads}
+    with factory() as session:
+        assert session.scalar(select(Candidate)) is None
+        assert session.scalar(select(CandidateDelivery)) is None
+
+
+def test_slow_group_completes_after_eight_minutes_without_resubmission(monkeypatch):
+    from mcad import verification_batches as batches
+    from mcad.ai_monitor import LEASE_SECONDS
+
+    clock = FixtureClock()
+    monkeypatch.setattr(batches, "time", clock)
+    submissions = []
+    cancelled = []
+
+    def start(payload):
+        submissions.append(payload)
+        return {"id": "resp_slow", "status": "in_progress"}
+
+    def read(identifier):
+        assert identifier == "resp_slow"
+        return {"id": identifier, "status": "completed" if clock.elapsed >= 12 * 60 else "in_progress"}
+
+    client = SimpleNamespace(create_background_response=start, retrieve_response=read, cancel_response=cancelled.append)
+    results = list(batches.verification_results(client, [{"max_tool_calls": 7}],
+        deadline=LEASE_SECONDS - 105, ensure_enabled=lambda: None, record_started=lambda *args: None))
+
+    assert results == [(0, {"id": "resp_slow", "status": "completed"}, None)]
+    assert submissions == [{"max_tool_calls": 7}] and not cancelled
+    assert 12 * 60 <= clock.elapsed < LEASE_SECONDS - 105

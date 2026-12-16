@@ -2,7 +2,7 @@
 import time
 
 
-BACKGROUND_WAIT_SECONDS = 480
+BACKGROUND_WAIT_SECONDS = 20 * 60
 POLL_INTERVAL_SECONDS = 4
 IN_FLIGHT = {"queued", "in_progress"}
 
