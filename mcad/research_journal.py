@@ -7,6 +7,7 @@ from urllib.parse import unquote_plus, urlsplit, urlunsplit
 from sqlalchemy import delete, select
 
 from .models import AIRun, ResearchResource
+from .research_coverage import discovery_passes
 from .service import iso, safe_url, source_identity
 
 
@@ -119,8 +120,7 @@ def journal_context(factory, now, limit=60, exclude_run_id=None):
     for audit in coverage:
         if not isinstance(audit, dict):
             continue
-        passes = audit.get("passes", [])
-        for stage in passes if isinstance(passes, list) else []:
+        for stage in discovery_passes(audit):
             if not isinstance(stage, dict) or not isinstance(stage.get("queries"), list):
                 continue
             for value in stage["queries"]:

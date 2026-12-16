@@ -194,7 +194,7 @@ def test_old_deferred_lead_is_verified_outside_incremental_or_catchup_discovery_
     checkpoint = NOW - checkpoint_age
     reported = checkpoint - timedelta(days=1)
     seed_checkpoint(factory, checkpoint, deferred=found_at(reported)["candidates"])
-    client = FakeClient(search(), search(gap=True), response(verified_at(reported), opened=True))
+    client = FakeClient(*([search()] if checkpoint_age.days else []), search(), search(gap=True), response(verified_at(reported), opened=True))
     result = run_at(monitor, NOW, client)
     assert result["status"] == "completed" and result["candidatesCreated"] == 1
     audit = result["coverage"]
@@ -202,7 +202,7 @@ def test_old_deferred_lead_is_verified_outside_incremental_or_catchup_discovery_
     assert audit["deferredLeads"] == []
     assert audit["verification"]["windowStart"] == iso(reported) < audit["windowStart"]
     assert audit["verification"]["windowEnd"] == iso(NOW)
-    prompt = json.loads(client.requests[2]["input"][1]["content"])
+    prompt = json.loads(client.requests[-1]["input"][1]["content"])
     assert prompt["reportedSinceUTC"] == iso(reported)
     with factory() as session:
         assert session.scalar(select(Candidate)).evidence["checkedAt"] == iso(NOW)
@@ -212,7 +212,7 @@ def test_deferred_later_report_is_not_lost_while_catching_up_an_older_day(monito
     factory, _ = monitor
     checkpoint, reported = NOW - timedelta(days=4), NOW - timedelta(days=1)
     seed_checkpoint(factory, checkpoint, deferred=found_at(reported)["candidates"])
-    result = run_at(monitor, NOW, FakeClient(search(), search(gap=True), response(verified_at(reported), opened=True)))
+    result = run_at(monitor, NOW, FakeClient(search(), search(), search(gap=True), response(verified_at(reported), opened=True)))
     assert result["status"] == "completed" and result["candidatesCreated"] == 1
     assert result["coverage"]["windowEnd"] < iso(reported)
     assert result["coverage"]["verification"]["windowEnd"] == iso(NOW)
@@ -223,17 +223,17 @@ def test_negative_cache_expires_by_wall_clock_while_discovery_is_still_catching_
     factory, _ = monitor
     checkpoint, reported = NOW - timedelta(days=5), NOW - timedelta(days=6)
     seed_checkpoint(factory, checkpoint, deferred=found_at(reported)["candidates"])
-    first = run_at(monitor, NOW, FakeClient(search(), search(gap=True),
+    first = run_at(monitor, NOW, FakeClient(search(), search(), search(gap=True),
         response({"candidates": []}, opened=True)))
     assert first["status"] == "completed" and len(first["coverage"]["deferredLeads"]) == 1
     assert first["coverage"]["windowMode"] == "catchup"
     with factory() as session:
         assert session.scalar(select(DiscoveryCache)).expires_at == NOW + timedelta(hours=24)
-    client = FakeClient(search(), search(gap=True), response(verified_at(reported), opened=True))
+    client = FakeClient(search(), search(), search(gap=True), response(verified_at(reported), opened=True))
     second = run_at(monitor, NOW + timedelta(hours=25), client)
     assert second["coverage"]["windowMode"] == "catchup"
     assert second["status"] == "completed" and second["candidatesCreated"] == 1
-    assert len(client.requests) == 3
+    assert len(client.requests) == 4
     assert second["coverage"]["deferredLeads"] == []
 
 

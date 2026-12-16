@@ -186,6 +186,46 @@ test("completed searches expose their queries while preserving the shared allowa
   assert.match(html, /interferencia GPS buques/);
   assert.match(html, /share the run’s tool allowance/);
   assert.match(html, /do not establish complete coverage of the open web/);
+  assert.doesNotMatch(html, /Recent reports|Historical reporting window/);
+});
+
+test("recent results during recovery show their own UTC interval without completing the historical sweep", () => {
+  const recentPass = {
+    name: "recent", status: "completed", candidateLimitReached: true,
+    windowStart: "2026-12-15T23:00:00Z", windowEnd: "2026-12-16T09:00:00Z",
+    queries: ["current port advisories"], leadsFound: 3, sourceCount: 6, maxToolCalls: 7,
+  };
+  const coverage = {
+    windowStart: "2026-12-07T03:00:00Z", windowEnd: "2026-12-08T05:00:00Z",
+    passes: [{ name: "primary", status: "completed" }, { name: "gap_check", status: "failed" }],
+    recentPass, verification: { status: "partial" },
+  };
+  const html = renderToStaticMarkup(createElement(RunSearchCoverage, { coverage }));
+  const utc = value => new Date(value).toLocaleString(undefined, { timeZone: "UTC" }) + " UTC";
+  assert.match(html, /1 of 2 discovery passes completed · recent reports: Completed · source verification: Partial results saved/);
+  assert.ok(html.includes(`Historical reporting window: ${utc(coverage.windowStart)} – ${utc(coverage.windowEnd)}`));
+  const section = html.split('<section aria-label="Recent reports">')[1].split("</section>")[0];
+  assert.ok(section.includes(`${utc(recentPass.windowStart)} – ${utc(recentPass.windowEnd)}`));
+  assert.match(section, /up to 7 web actions/);
+  assert.match(section, /3 leads returned · 6 source URLs recorded/);
+  assert.match(section, /current port advisories/);
+  assert.match(section, /reached its lead limit/);
+  assert.match(section, /Only the two historical passes can advance the discovery checkpoint/);
+});
+
+test("a failed recent search stays distinct from a completed historical pair and an empty result", () => {
+  const coverage = {
+    passes: [{ name: "primary", status: "completed" }, { name: "gap_check", status: "completed" }],
+    recentPass: { name: "recent", status: "failed", queries: ["new advisories"], leadsFound: 0, sourceCount: 0 },
+    verification: { status: "completed" },
+  };
+  const html = renderToStaticMarkup(createElement(RunSearchCoverage, { coverage }));
+  assert.match(html, /2 of 2 discovery passes completed · recent reports: Failed/);
+  assert.match(html, /new advisories/);
+  assert.doesNotMatch(html, /0 leads returned/);
+  assert.match(noticeFor({ status: "completed", coverage }), /The check for recent reports failed/);
+  coverage.recentPass.status = "skipped_provider";
+  assert.match(noticeFor({ status: "completed", coverage }), /OpenAI blocked the check for recent reports/);
 });
 
 test("partial verification shows group outcomes without reporting failure for the entire search", () => {
