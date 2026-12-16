@@ -380,15 +380,22 @@ def create_app(settings=None, engine=None):
                 "access": access,
                 "testChatConfigured": bool(settings.telegram_chat_id),
                 "reviewConfigured": bool(settings.enable_workers and settings.telegram_review_enabled),
+                "reviewListedUsers": settings.telegram_review_listed_users,
                 "activeSubscribers": len(access["subscribedChatIds"]),
                 "pendingDeliveries": totals["pending"] + totals["retry"] + totals["sending"],
                 "deliveryHistory": {"sent": totals["sent"], "failed": totals["failed"],
                                     "retry": totals["retry"], "lastSentAt": iso(last_sent)}}
 
     @app.put("/api/admin/telegram/access", dependencies=[Depends(require_admin)])
-    def update_telegram_access(payload: AccessPolicy, session=Depends(session_dependency)):
+    def update_telegram_access(payload: AccessPolicy, confirmEditors: bool = False, session=Depends(session_dependency)):
         try:
             with session.begin():
+                if settings.telegram_review_listed_users and not confirmEditors:
+                    current = access_status(session)
+                    if current["revision"] != payload.revision:
+                        raise StalePolicy
+                    if set(payload.allowedUserIds) - set(current["allowedUserIds"]):
+                        raise HTTPException(422, "Confirm publishing rights for each new editor before saving.")
                 return save_access(session, payload)
         except StalePolicy:
             raise HTTPException(409, "Telegram access changed. Reload the current list and review your changes.")

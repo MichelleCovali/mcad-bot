@@ -14,7 +14,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from .models import Candidate, CandidateDelivery, CandidateNotification, Incident, Subscriber, utcnow
 from .service import safe_url
 from .telegram_feedback import send_notification
-from .telegram_access import recipient_ids, subscriber_allowed
+from .telegram_access import LISTED_REVIEWERS, listed_recipients, listed_reviewer, recipient_ids, subscriber_allowed
 
 
 def _reviewable(candidate, private):
@@ -55,7 +55,11 @@ def create_candidate_notification(session, candidate, review_chat_id="", *, firs
     if not source_url:
         return None
     now, event_id = utcnow(), str(uuid4())
-    if not review_chat_id:
+    if review_chat_id == LISTED_REVIEWERS:
+        destinations = list(listed_recipients(session, now))
+        if not destinations:
+            return None
+    elif not review_chat_id:
         destinations = list(recipient_ids(session, now))
         if first_corroboration and not destinations:
             return None
@@ -73,7 +77,7 @@ def create_candidate_notification(session, candidate, review_chat_id="", *, firs
     # distinguishes a new event from a conflict on both supported databases.
     if inserted_id is None:
         return event
-    if review_chat_id:
+    if review_chat_id and review_chat_id != LISTED_REVIEWERS:
         # The delivery table references Subscriber. The internal review destination
         # does not acquire a public subscription just by receiving drafts.
         session.execute(insert(Subscriber).values(chat_id=review_chat_id, source="review",
@@ -83,6 +87,26 @@ def create_candidate_notification(session, candidate, review_chat_id="", *, firs
         session.add(CandidateDelivery(event_id=event.id, chat_id=chat_id, next_attempt_at=event.created_at))
     session.flush()
     return event
+
+
+def refresh_listed_review(session, candidate):
+    """Replace a blocked review card once the independent reporting is available."""
+    if not _reviewable(candidate, True) or not _subscriber_link(candidate):
+        return
+    event = session.scalar(select(CandidateNotification).where(
+        CandidateNotification.candidate_id == candidate.id).with_for_update())
+    if not event:
+        create_candidate_notification(session, candidate, review_chat_id=LISTED_REVIEWERS)
+        return
+    if event.payload.get("reviewChatId") != LISTED_REVIEWERS or event.payload.get("corroborationQueued"):
+        return
+    event.payload = {**event.payload, "corroborationQueued": True}
+    recipients = list(listed_recipients(session, event.created_at))
+    session.execute(update(CandidateDelivery).where(
+        CandidateDelivery.event_id == event.id, CandidateDelivery.status == "sent",
+        CandidateDelivery.chat_id.in_(recipients)
+    ).values(status="pending", attempts=0, next_attempt_at=utcnow(),
+             sent_at=None, telegram_message_id=None, last_error=None))
 
 
 def claim_candidate_delivery(factory, owner, now=None):
@@ -156,7 +180,10 @@ def deliver_candidate_one(factory, client, base_url="", owner=None, now=None, me
         event = session.get(CandidateNotification, delivery.event_id)
         subscriber = session.get(Subscriber, delivery.chat_id)
         editorial_chat = event.payload.get("reviewChatId")
-        if editorial_chat:
+        if editorial_chat == LISTED_REVIEWERS:
+            active = (review_chat_id == LISTED_REVIEWERS and listed_reviewer(session, delivery.chat_id)
+                      and subscriber.subscribed_at <= event.created_at)
+        elif editorial_chat:
             active = editorial_chat == review_chat_id == delivery.chat_id
         else:
             active = bool(not review_chat_id and subscriber and subscriber.active
@@ -180,13 +207,15 @@ def deliver_candidate_one(factory, client, base_url="", owner=None, now=None, me
                 delivery.last_error = "unsubscribed"
             return True
         if editorial_chat:
-            from .telegram_review import review_notification
+            from .telegram_review import remember_review, review_notification
 
             target_id = (candidate.evidence or {}).get("suggestedIncidentId")
             target = session.get(Incident, target_id) if target_id else None
             text, markup = review_notification(candidate, delivery.id, base_url,
                 target.title if target else None, classification_enabled=classification_enabled)
             result = client.send_with_review(delivery.chat_id, text, markup)
+            if result.ok:
+                remember_review(event, delivery.id, candidate)
         else:
             result = send_notification(client, delivery.chat_id,
                 candidate_notification_text(payload, base_url, message_format), "c", delivery.id)

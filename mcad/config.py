@@ -19,6 +19,7 @@ class Settings:
     telegram_chat_id: str = ""
     telegram_review_chat_id: str = ""
     telegram_reviewer_ids: tuple[str, ...] = ()
+    telegram_review_listed_users: bool = False
     enable_telegram_classification_actions: bool = False
     public_base_url: str = ""
     enable_workers: bool = True
@@ -47,7 +48,15 @@ class Settings:
     @property
     def telegram_review_enabled(self):
         return bool(self.telegram_bot_token and self.enable_telegram_polling
-                    and self.telegram_review_chat_id and self.telegram_reviewer_ids)
+                    and (self.telegram_review_listed_users or
+                         (self.telegram_review_chat_id and self.telegram_reviewer_ids)))
+
+    @property
+    def telegram_review_destination(self):
+        from .telegram_access import LISTED_REVIEWERS
+        if not self.telegram_review_enabled:
+            return ""
+        return LISTED_REVIEWERS if self.telegram_review_listed_users else self.telegram_review_chat_id
 
     @classmethod
     def from_env(cls):
@@ -66,6 +75,7 @@ class Settings:
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
             telegram_review_chat_id=os.getenv("TELEGRAM_REVIEW_CHAT_ID", "").strip(),
+            telegram_review_listed_users=env_bool("TELEGRAM_REVIEW_LISTED_USERS"),
             telegram_reviewer_ids=tuple(dict.fromkeys(
                 entry.strip() for entry in os.getenv("TELEGRAM_REVIEWER_IDS", "").split(",") if entry.strip())),
             enable_telegram_classification_actions=env_bool("ENABLE_TELEGRAM_CLASSIFICATION_ACTIONS", False),
