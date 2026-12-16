@@ -54,7 +54,15 @@ Administrator endpoints (administrator session or optional maintenance bearer cr
 
 - `GET /api/admin/ai-monitor`: settings, readiness and recent runs.
 - `PATCH /api/admin/ai-monitor`: save settings; this request does not run a search.
-- `POST /api/admin/ai-monitor/runs`: run once only after both activation switches pass.
+- `POST /api/admin/ai-monitor/runs?background=true` reserves one run after the
+  activation, daily allowance and concurrent run checks. HTTP 202 returns the
+  run ID and initial status. The administration page checks the saved status by
+  ID without submitting another search. Closing the page does not pause a run.
+  If a connection drops, check the latest run before making another request.
+  Work runs in the application process. A service restart can interrupt it, and
+  the usual lease expiry and deferred queue recovery apply.
+- `POST /api/admin/ai-monitor/runs` without the flag retains the synchronous
+  response for existing integrations. Long calls may outlast a gateway connection.
 
 ## Research and review
 
@@ -221,8 +229,13 @@ that same limit. The current search gets 8 actions, the two historical passes
 get 8 each and verification gets 36. A separate request can add token cost.
 With fewer than six allowed tool calls the second pass is budget-skipped
 and the run is visibly partial. Empty first-pass results still trigger the second
-pass. Output limits are 4,500 tokens per discovery and 9,000–18,000 across all
-verification groups. A single completed group can use unused actions for a focused
+pass. Each discovery response allows up to 4,500 output tokens. A one-report
+verification response allows 9,000 and a two-report response allows 10,000,
+including reasoning. A five-report run therefore allows up to 29,000 verification
+output tokens across three groups. Longer responses can cost more. The worker
+records actual returned usage and keeps unsuccessful reports queued. Truncated
+output and citations absent from the verification trail cannot count as confirmation.
+A single completed group can use unused actions for a focused
 location lookup. When multiple groups are active, verifying their incident evidence
 takes priority over a separate map lookup.
 Verification groups contain at most two leads. The worker starts them in the background,
@@ -231,7 +244,11 @@ OpenAI [background mode](https://developers.openai.com/api/docs/guides/backgroun
 temporarily retains data for retrieval even with `store: false`. Polling uses
 the accepted job ID. Separate groups can use more input tokens even though
 they share a single web action allowance.
-It waits up to eight minutes, bounded by the run lease. A stalled group remains
+The worker waits up to twenty minutes for verification within a thirty-minute
+exclusive run lease. Polling an accepted group does not submit a new search.
+If a process stops, the dashboard shows the run as interrupted once its lease
+expires or changes owners. Refreshing status cannot start a replacement search.
+A stalled group remains
 eligible for a later run while other completed groups keep their results. Unattempted
 leads move ahead of retrying leads. Only the first 60 queued leads appear in a
 historical discovery prompt. The saved queue retains the rest for verification.

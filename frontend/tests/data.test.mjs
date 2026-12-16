@@ -494,16 +494,32 @@ test("review history, rejection and AI settings use authenticated dedicated rout
   assert.equal(requests[5].options.method, "PATCH");
   assert.equal(JSON.parse(requests[5].options.body).enabled, false);
   assert.equal(
-    requests.some(({ url }) => url.endsWith("/runs")),
+    requests.some(({ url }) => url.includes("/runs")),
     false,
   );
   await client.runAI();
-  assert.equal(requests[6].url, "/api/admin/ai-monitor/runs");
+  assert.equal(requests[6].url, "/api/admin/ai-monitor/runs?background=true");
   assert.equal(requests[6].options.method, "POST");
   await assert.rejects(
     client.candidates({ status: "unknown" }),
     /valid review status/,
   );
+});
+
+test("manual searches opt into background processing once and accept immediate results too", async () => {
+  for (const [status, code] of [["running", 202], ["completed", 200]]) {
+    const calls = [];
+    const client = createWorkspaceClient({ fetchImpl: async (url, options) => {
+      calls.push({ url, ...options });
+      return { ok: true, status: code, json: async () => ({ id: "run", status }) };
+    } });
+    assert.deepEqual(await client.runAI(), { id: "run", status });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "/api/admin/ai-monitor/runs?background=true");
+    assert.equal(calls[0].method, "POST");
+    assert.equal(calls[0].headers["X-MCAD-Request"], "1");
+    assert.equal(calls[0].credentials, "same-origin");
+  }
 });
 
 test("AI and review errors remain visible without being treated as empty success", async () => {

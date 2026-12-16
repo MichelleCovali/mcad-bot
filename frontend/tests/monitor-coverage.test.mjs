@@ -10,6 +10,8 @@ let LatestRunNotice;
 let RunSearchCoverage;
 let AutomaticReportingWindow;
 let monitorSettingsDraft;
+let readMonitorProgress;
+let SearchProgress;
 let UsagePanel;
 let TelegramAccess;
 let DeliveryHistory;
@@ -23,7 +25,7 @@ before(async () => {
     esbuild: { jsx: "automatic" },
     optimizeDeps: { noDiscovery: true, entries: [] },
   });
-  ({ DailySearchCoverage, LatestRunNotice, RunSearchCoverage, AutomaticReportingWindow, monitorSettingsDraft } = await server.ssrLoadModule(
+  ({ DailySearchCoverage, LatestRunNotice, RunSearchCoverage, AutomaticReportingWindow, monitorSettingsDraft, readMonitorProgress, SearchProgress } = await server.ssrLoadModule(
     "/src/components/AIMonitorSettings.jsx",
   ));
   ({ UsagePanel } = await server.ssrLoadModule("/src/components/UsagePanel.jsx"));
@@ -81,6 +83,109 @@ test("a full allow list still permits removals and blocks adding other subscribe
 function noticeFor(...runs) {
   return renderToStaticMarkup(createElement(LatestRunNotice, { status: { effectiveEnabled: true, runs } }));
 }
+
+test("progress resumes from status on reload and follows the same run through a transient error", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const active = { id: "manual", status: "running" };
+  const done = { ...active, status: "completed", candidatesCreated: 2 };
+  const other = { id: "earlier", status: "completed" };
+  const results = [{ runs: [active, other] }, new Error("Offline"), { runs: [other] }, { runs: [done, other] }];
+  let reads = 0;
+  const client = { aiStatus: async () => {
+    const result = results[reads++];
+    if (result instanceof Error) throw result;
+    return result;
+  } };
+  let current;
+  function watch(request) {
+    readMonitorProgress(client, request, update => {
+      current = update;
+      if (update.next) watch(update.next);
+    });
+  }
+  async function tick(milliseconds) {
+    t.mock.timers.tick(milliseconds);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  watch({});
+  await tick(0);
+  assert.equal(current.next.runId, "manual");
+  await tick(11999);
+  assert.equal(reads, 1);
+  await tick(1);
+  assert.equal(current.failure.message, "Offline");
+  assert.equal(current.next.runId, "manual");
+  await tick(12000);
+  assert.equal(current.finished, null);
+  assert.equal(current.next.runId, "manual");
+  await tick(12000);
+  assert.equal(current.finished, done);
+  assert.equal(current.next, null);
+  await tick(12000);
+  assert.equal(reads, 4);
+});
+
+test("lost acknowledgements reconcile through status, and old tabs release missing runs without assuming success", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let current;
+  const updates = [new Error("Unavailable"), { runs: [{ id: "submitted", status: "running" }] }, { runs: [] }, { runs: [] }];
+  const client = { aiStatus: async () => {
+    const data = updates.shift();
+    if (data instanceof Error) throw data;
+    return data;
+  } };
+  async function check(request) {
+    readMonitorProgress(client, request, update => { current = update; });
+    t.mock.timers.tick(12000);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await check({ recover: true });
+  assert.equal(current.next.wait, true);
+  await check(current.next);
+  assert.equal(current.next.runId, "submitted");
+  await check(current.next);
+  assert.equal(current.next.runId, "submitted");
+  await check(current.next);
+  assert.equal(current.expired, true);
+  assert.equal(current.next, null);
+  assert.equal(current.finished, null);
+});
+
+test("refresh cancels a pending check and unmount ignores late progress", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let signal, reply;
+  const client = { aiStatus: options => {
+    assert.equal(signal, undefined);
+    signal = options.signal;
+    return new Promise(resolve => { reply = resolve; });
+  } };
+  const updates = [];
+  const cancel = readMonitorProgress(client, { runId: "run", wait: true }, progress => updates.push(progress));
+  cancel();
+  t.mock.timers.tick(12000);
+  assert.equal(signal, undefined);
+  const unmount = readMonitorProgress(client, { runId: "run" }, progress => updates.push(progress));
+  t.mock.timers.tick(0);
+  assert.equal(signal.aborted, false);
+  unmount();
+  assert.equal(signal.aborted, true);
+  reply({ runs: [{ id: "run", status: "failed" }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(updates, []);
+});
+
+test("progress shows the latest stage and leaves pausing available", () => {
+  for (const [coverage, expected] of [
+    [{}, "Search in progress"],
+    [{ passes: [{ name: "primary", status: "running" }] }, "Primary search"],
+    [{ recentPass: { status: "running" } }, "Checking recent reports"],
+    [{ verification: { status: "running" } }, "Verifying sources"],
+  ]) {
+    const html = renderToStaticMarkup(createElement(SearchProgress, { run: { coverage } }));
+    assert.ok(html.includes(expected));
+    assert.match(html, /pause the monitor/);
+  }
+});
 
 test("the latest failed search shows its safe provider message even with scheduling enabled", () => {
   const html = noticeFor({
