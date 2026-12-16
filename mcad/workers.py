@@ -18,6 +18,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .models import Candidate, Delivery, Incident, OutboxEvent, ProcessedUpdate, Subscriber, WorkerLease, WorkerState, utcnow
 from .service import safe_url
+from .telegram_access import subscriber_allowed
 from .candidate_alerts import deliver_candidate_one
 from .telegram_feedback import CallbackAnswer, record_callback, record_comment, send_notification
 from .telegram_review import REVIEW_CALLBACK_PREFIX, record_rejection, record_review_callback
@@ -141,6 +142,30 @@ class TelegramClient:
         except (requests.RequestException, ValueError):
             pass
 
+    def check_connection(self):
+        """Read bot identity and polling compatibility without consuming updates."""
+        def read(method):
+            try:
+                response = requests.post(f"https://api.telegram.org/bot{self.token}/{method}",
+                                         json={}, timeout=(3, 5), allow_redirects=False)
+                data = response.json()
+                if (response.status_code == 200 and isinstance(data, dict) and data.get("ok") is True
+                        and isinstance(data.get("result"), dict)):
+                    return data["result"]
+            except (requests.RequestException, ValueError):
+                pass  # The request URL contains the bot token.
+            return {}
+
+        bot = read("getMe")
+        username = bot.get("username")
+        if bot.get("is_bot") is not True or not isinstance(username, str) or not re.fullmatch(r"[a-zA-Z0-9_]{1,64}", username):
+            return None
+        webhook = read("getWebhookInfo")
+        pending = webhook.get("pending_update_count")
+        if not isinstance(webhook.get("url"), str) or type(pending) is not int or pending < 0:
+            return None
+        return {"username": username, "webhookConfigured": bool(webhook["url"]), "pendingUpdates": pending}
+
     def get_updates(self, offset):
         try:
             response = requests.get(f"https://api.telegram.org/bot{self.token}/getUpdates", params={"offset": offset, "timeout": 25, "allowed_updates": '["message","callback_query"]'}, timeout=35)
@@ -173,9 +198,12 @@ def deliver_one(factory, client, base_url="", owner=None, now=None, message_form
         return False
     with factory() as session:
         delivery = session.get(Delivery, delivery_id)
+        if delivery.lease_owner != owner or delivery.status != "sending":
+            return True
         subscriber = session.get(Subscriber, delivery.chat_id)
         event = session.get(OutboxEvent, delivery.event_id)
-        active = bool(subscriber and subscriber.active and subscriber.subscribed_at <= event.created_at)
+        active = bool(subscriber and subscriber.active and subscriber.subscribed_at <= event.created_at
+                      and subscriber_allowed(session, delivery.chat_id))
         chat_id, payload = delivery.chat_id, event.payload
     result = None
     if active:
@@ -212,7 +240,7 @@ def deliver_one(factory, client, base_url="", owner=None, now=None, message_form
     return True
 
 
-HELP = "MCAD incident alerts\n\n/subscribe — receive MCAD alerts\n/unsubscribe — stop alerts\n/latest — latest verified database incident\n/map — open the incident map\n/help — show commands\n\nHistorical imports do not send alerts."
+HELP = "MCAD incident alerts\n\n/id — show your Telegram user ID\n/subscribe — receive MCAD alerts\n/unsubscribe — stop alerts\n/latest — latest verified database incident\n/map — open the incident map\n/help — show commands\n\nHistorical imports do not send alerts."
 
 
 def process_update(factory, update_data, base_url="", *, settings=None):
@@ -247,7 +275,15 @@ def process_update(factory, update_data, base_url="", *, settings=None):
         if chat.get("type") != "private" or not isinstance(chat.get("id"), int):
             return None
         chat_id = str(chat["id"])
-        if command == "/subscribe":
+        if command in {"/subscribe", "/id"}:
+            sender = message.get("from") or {}
+            if chat["id"] <= 0 or (sender and sender.get("id") != chat["id"]):
+                return None
+            if command == "/id":
+                return chat_id, f"Your Telegram user ID is {chat_id}."
+            if not subscriber_allowed(session, chat_id):
+                return chat_id, ("Subscriptions are restricted. Ask an MCAD administrator to allow "
+                                 f"your Telegram user ID {chat_id}, then send /subscribe.")
             set_subscription(session, chat_id, True)
             reply = "Subscribed. You will receive MCAD incident alerts. Historical records are not sent."
         elif command == "/unsubscribe":

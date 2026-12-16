@@ -19,6 +19,7 @@ const navigation = [
     ["learning", "Feedback and prompts", "message"],
   ]],
   ["Administration", [
+    ["telegram", "Telegram", "telegram"],
     ["team", "Team access", "users"],
   ]],
 ];
@@ -42,6 +43,7 @@ function Icon({ name }) {
     inbox: "M3 5h18v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 13h5l2 2h4l2-2h5",
     database: "M12 3c5 0 8 1.3 8 3s-3 3-8 3-8-1.3-8-3 3-3 8-3zM4 6v6c0 1.7 3 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3 3 8 3s8-1.3 8-3v-6",
     radar: "M12 12l5-5M12 3a9 9 0 1 0 9 9M12 8a4 4 0 1 0 4 4",
+    telegram: "M21 3L3 10.5l7 3L13 21l8-18zM10 13.5L21 3",
     message: "M5 5h14v10H8l-3 3z",
     users: "M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19a6 6 0 0 1 12 0M16 8a2.5 2.5 0 1 1 0 5M17 19a6 6 0 0 0-3-5.2",
   };
@@ -259,7 +261,11 @@ export function AdminWorkspace() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
-  const [section, setSection] = useState(() => new URLSearchParams(window.location.search).has("candidate") ? "review" : "overview");
+  const [section, setSection] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("candidate")) return "review";
+    return params.get("section") || "overview";
+  });
   const [signingOut, setSigningOut] = useState(false);
   const client = useMemo(() => createWorkspaceClient({ onSessionExpired: () => {
     setUser(null);
@@ -278,6 +284,14 @@ export function AdminWorkspace() {
     });
     return () => controller.abort();
   }, [client, attempt]);
+  function openSection(key) {
+    const url = new URL(window.location.href);
+    if (key !== "review") url.searchParams.delete("candidate");
+    if (key === "overview") url.searchParams.delete("section");
+    else url.searchParams.set("section", key);
+    window.history.replaceState(null, "", url);
+    setSection(key);
+  }
   function signedIn(account) {
     if (inviteToken) window.history.replaceState(null, "", window.location.pathname + window.location.search);
     setInviteToken(null);
@@ -286,7 +300,7 @@ export function AdminWorkspace() {
   }
   if (loading || !user || inviteToken) return <SignIn client={client} inviteToken={inviteToken} loading={loading} sessionError={error} retry={() => setAttempt(attempt + 1)} onSignedIn={signedIn} />;
   const admin = user.role === "admin";
-  const allowed = new Set(admin ? ["overview", "review", "incidents", "monitor", "learning", "team"] : ["overview", "review"]);
+  const allowed = new Set(admin ? ["overview", "review", "incidents", "monitor", "learning", "telegram", "team"] : ["overview", "review"]);
   const groups = navigation.map(([label, items]) => [label, items.filter(([key]) => allowed.has(key))]).filter(([, items]) => items.length);
   const selected = groups.flatMap(([, items]) => items).find(([key]) => key === section) ?? groups[0][1][0];
   return <div className="workspace admin-shell">
@@ -295,7 +309,7 @@ export function AdminWorkspace() {
       <nav className="admin-nav">
         {groups.map(([label, items]) => <div key={label}>
           <p>{label}</p>
-          {items.map(([key, name, icon]) => <button type="button" key={key} aria-current={key === selected[0] ? "page" : undefined} onClick={() => setSection(key)}><Icon name={icon} />{name}</button>)}
+          {items.map(([key, name, icon]) => <button type="button" key={key} aria-current={key === selected[0] ? "page" : undefined} onClick={() => openSection(key)}><Icon name={icon} />{name}</button>)}
         </div>)}
       </nav>
     </aside>
@@ -322,8 +336,9 @@ export function AdminWorkspace() {
         {selected[0] === "overview" && <Overview client={client} admin={admin} />}
         {selected[0] === "review" && <AdminPanel client={client} canCreate={admin} />}
         {selected[0] === "incidents" && <PublishedIncidentEditor client={client} />}
-        {selected[0] === "monitor" && <div className="workspace-stack"><AIMonitorSettings client={client} /><TelegramSettings client={client} /><WorkbookImport client={client} /></div>}
+        {selected[0] === "monitor" && <div className="workspace-stack"><AIMonitorSettings client={client} /><WorkbookImport client={client} /></div>}
         {selected[0] === "learning" && <LearningPanel client={client} />}
+        {selected[0] === "telegram" && <TelegramSettings client={client} />}
         {selected[0] === "team" && <Team client={client} user={user} />}
       </main>
     </div>

@@ -9,6 +9,7 @@ from sqlalchemy import event, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from alert_fixtures import paired_sources
 from mcad.api import create_app
 from mcad.config import Settings
 from mcad.db import get_session_factory, make_engine
@@ -100,16 +101,18 @@ def test_candidate_and_alert_commit_together_and_retry_creation_is_idempotent(po
         seed_subscriber(session, "123456")
     with pytest.raises(RuntimeError, match="rollback fixture"):
         with factory.begin() as session:
-            candidate = Candidate(title="Rolled back AI candidate", source_url="https://example.invalid/rollback", origin="ai", verification_status="supported")
+            candidate = Candidate(title="Rolled back AI candidate", **paired_sources("https://example.invalid/rollback"),
+                                  origin="ai", verification_status="supported")
             session.add(candidate)
             session.flush()
-            create_candidate_notification(session, candidate)
+            assert create_candidate_notification(session, candidate)
             raise RuntimeError("rollback fixture")
     assert count(factory, Candidate) == 0
     assert count(factory, CandidateNotification) == 0
     assert count(factory, CandidateDelivery) == 0
     with factory.begin() as session:
-        candidate = Candidate(title="New fictional AI candidate", source_url="https://example.invalid/new-ai", origin="ai", verification_status="supported")
+        candidate = Candidate(title="New fictional AI candidate", **paired_sources("https://example.invalid/new-ai"),
+                              origin="ai", verification_status="supported")
         session.add(candidate)
         session.flush()
         candidate_id = candidate.id
@@ -131,7 +134,8 @@ def test_delivered_candidate_alert_does_not_repeat_on_human_publication(postgres
     with factory.begin() as session:
         seed_subscriber(session, "123456")
         seed_subscriber(session, "123457")
-        candidate = Candidate(title="Human-review workflow fixture", source_url="https://example.invalid/review-flow", origin="ai", verification_status="supported")
+        candidate = Candidate(title="Human-review workflow fixture", **paired_sources("https://example.invalid/review-flow"),
+                              origin="ai", verification_status="supported")
         session.add(candidate)
         session.flush()
         candidate_id = candidate.id
@@ -287,3 +291,32 @@ def test_simultaneous_direct_edits_save_once(postgres_database):
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(save, ["First correction", "Second correction"])) == [200, 409]
     assert count(factory, IncidentRevision) == 1
+
+
+def test_subscriber_restriction_cancels_both_queues_but_retains_review_chat(postgres_database):
+    from mcad.candidate_alerts import create_candidate_notification
+    from mcad.models import CandidateDelivery
+    from mcad.telegram_access import AccessPolicy, StalePolicy, access_status, save_access
+
+    engine, factory = postgres_database
+    migrate(engine)
+    with factory.begin() as session:
+        seed_subscriber(session, "7654")
+        upsert_incident(session, {"title": "Port outage", "year": 2025,
+                                  "sourceUrl": "https://example.invalid/outage"}, notify=True)
+        for key, destination in (("public", ""), ("editors", "-777")):
+            item = Candidate(title=key, **paired_sources(f"https://example.invalid/{key}"),
+                             origin="ai", verification_status="supported")
+            session.add(item)
+            create_candidate_notification(session, item, review_chat_id=destination)
+    proposal = AccessPolicy(restricted=True, allowedUserIds=[], revision=0)
+    with factory.begin() as session:
+        saved = save_access(session, proposal)
+        assert saved["eligibleSubscribers"] == 0
+    with pytest.raises(StalePolicy), factory.begin() as session:
+        save_access(session, proposal)
+    with factory() as session:
+        assert access_status(session) == saved
+        assert session.scalars(select(Delivery.status)).one() == "cancelled"
+        assert dict(session.execute(select(CandidateDelivery.chat_id, CandidateDelivery.status)).all()) == {
+            "7654": "cancelled", "-777": "pending"}

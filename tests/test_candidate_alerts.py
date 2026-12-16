@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from sqlalchemy import func, select
 
+from alert_fixtures import paired_sources
 from mcad.candidate_alerts import (
     candidate_notification_text, claim_candidate_delivery,
     create_candidate_notification, deliver_candidate_one,
@@ -59,7 +60,7 @@ class CandidateAlerts(unittest.TestCase):
         with self.factory.begin() as session:
             candidate = Candidate(
                 title="Fictional source-checked port report", summary="Test fixture, not a real incident.",
-                source_url=values.pop("source_url", "https://example.invalid/new-report"),
+                **paired_sources(values.pop("source_url", "https://example.invalid/new-report")),
                 origin=values.pop("origin", "ai"),
                 verification_status=values.pop("verification_status", "supported"),
                 status=values.pop("status", "pending"), **values,
@@ -81,10 +82,10 @@ class CandidateAlerts(unittest.TestCase):
         self.subscribe()
         with self.assertRaisesRegex(RuntimeError, "rollback fixture"):
             with self.factory.begin() as session:
-                candidate = Candidate(title="Rollback fixture", source_url="https://example.invalid/rollback",
+                candidate = Candidate(title="Rollback fixture", **paired_sources("https://example.invalid/rollback"),
                                       origin="ai", verification_status="supported", status="pending")
                 session.add(candidate)
-                create_candidate_notification(session, candidate)
+                self.assertIsNotNone(create_candidate_notification(session, candidate))
                 raise RuntimeError("rollback fixture")
         for model in (Candidate, CandidateNotification, CandidateDelivery, Incident, OutboxEvent, Delivery):
             self.assertEqual(self.count(model), 0)
@@ -131,7 +132,7 @@ class CandidateAlerts(unittest.TestCase):
     def test_candidate_model_defaults_are_applied_before_eligibility_check(self):
         self.subscribe()
         with self.factory.begin() as session:
-            candidate = Candidate(title="Default pending fixture", source_url="https://example.invalid/defaults",
+            candidate = Candidate(title="Default pending fixture", **paired_sources("https://example.invalid/defaults"),
                                   origin="ai", verification_status="supported")
             session.add(candidate)
             self.assertIsNotNone(create_candidate_notification(session, candidate))

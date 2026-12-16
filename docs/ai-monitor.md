@@ -37,6 +37,13 @@ per run, preserving the earliest failed initial interval. Exact comparison and r
 searches never advance the live checkpoint. The historical `lookbackHours` API field
 is accepted for compatibility but no longer controls continuous collection or appears
 as an editable setting.
+When the end of the recovery window still trails the present by at least one
+scheduled interval and the budget is at least 30 actions, MCAD checks recent
+reports first. This separate check covers one scheduled interval plus overlap.
+It can send leads straight to verification, but it never advances the historical
+checkpoint. Its results, failures, queries and allowance appear separately in
+the run details. Exact benchmarks always use only their requested window.
+
 The schedule begins when
 enabled and due; it is interval based rather than tied to local wall-clock hours.
 Daily quotas use UTC and include manual, failed, and interrupted attempts because those
@@ -97,8 +104,12 @@ tokens. Recent unresolved drafts are rechecked after a
 six-hour cooldown within a separate seven-day followup horizon, with the least recently
 checked selected first. Verification uses its own reporting range so deferred evidence
 does not age out of a newer discovery slice. Backlog consumption and saved drafts commit
-atomically. Successful checks
-refresh the same untouched draft, retain earlier evidence and do not send another alert.
+atomically. Successful checks refresh the same untouched draft and retain earlier
+evidence. When a pending new incident first gains two independently corroborating
+sources, eligible subscribers can receive its first alert even if the second source
+arrived on a later check. The queue checks both origins again at delivery and links
+to incident evidence. Further refreshes cannot repeat that alert. Private review
+routing still takes precedence.
 An intervening human decision is preserved. Ambiguous followup results are quarantined
 in run evidence rather than creating another draft.
 
@@ -203,9 +214,12 @@ for the distinction between rate limits, credits and spending limits.
 
 ## Usage and verification
 
-Each run can start up to five Responses jobs. One third of its web-tool allowance
-goes to primary and complementary discovery, and the rest to verification (default
-10 + 10 + 40). With fewer than six allowed tool calls the second pass is budget-skipped
+A normal run can start up to five Responses jobs. At the default 60-action
+allowance, the two discovery passes get 10 actions each and verification gets 40.
+During a delayed recovery with a separate recent search, up to six jobs share
+that same limit. The current search gets 8 actions, the two historical passes
+get 8 each and verification gets 36. A separate request can add token cost.
+With fewer than six allowed tool calls the second pass is budget-skipped
 and the run is visibly partial. Empty first-pass results still trigger the second
 pass. Output limits are 4,500 tokens per discovery and 9,000–18,000 across all
 verification groups. A single completed group can use unused actions for a focused
@@ -220,9 +234,10 @@ they share a single web action allowance.
 It waits up to eight minutes, bounded by the run lease. A stalled group remains
 eligible for a later run while other completed groups keep their results. Unattempted
 leads move ahead of retrying leads. Only the first 60 queued leads appear in a
-discovery prompt. The saved queue retains the rest for verification. The oldest
-eligible lead keeps its place. When two slots are available, an update with links
-from several sites gets an early check. That priority has no bearing on whether
+historical discovery prompt. The saved queue retains the rest for verification.
+During recovery, up to two current leads can move ahead of older work. When
+capacity permits, the oldest eligible lead and an update with links from several
+sites retain early checks. That priority has no bearing on whether
 the sources are independent. If the worker cannot safely match a verified report,
 it keeps the evidence for review and defers the lead under the usual cooldown.
 The next run can retry unfinished leads after a worker restart. It starts a new

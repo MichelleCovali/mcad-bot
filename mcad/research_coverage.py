@@ -1,4 +1,6 @@
 """Audit research attempts; a completed pass never establishes exhaustive recall."""
+from datetime import timedelta
+
 from sqlalchemy import func, select
 
 from .models import Candidate
@@ -19,6 +21,28 @@ def tool_budgets(total):
         return 1, 0, total - 1
     discovery = max(2, total // 3)
     return (discovery + 1) // 2, discovery // 2, total - discovery
+
+
+def recovery_budget(automatic, now, budgets):
+    """Fund a recent pass only when catch-up leaves an interval uncovered."""
+    interval = timedelta(hours=automatic["scheduled_interval_hours"])
+    if (automatic["mode"] != "catchup" or now - automatic["window_end"] < interval
+            or sum(budgets) < 30):
+        return None, budgets
+    # Keep at least three source checks per selected lead for typical workloads.
+    # At 60 actions: current 8, historical pair 8 + 8, verification 36.
+    actions = min(8, sum(budgets) // 6)
+    pair = (min(actions, budgets[0]), min(actions, budgets[1]))
+    start = now - interval - timedelta(hours=automatic["overlap_hours"])
+    return (start, actions), (*pair, sum(budgets) - sum(pair) - actions)
+
+
+def discovery_passes(audit):
+    """Include optional recent work in usage and the journal, never the checkpoint."""
+    pair = audit.get("passes")
+    pair = pair if isinstance(pair, list) else []
+    recent = audit.get("recentPass")
+    return [recent, *pair] if isinstance(recent, dict) else pair
 
 
 def new_coverage(now, window_start, budgets):
@@ -56,12 +80,12 @@ def coverage_today(session, runs, now):
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     audited = [run for run in runs if run.coverage and run.coverage.get("version") == 1]
     checked = [run for run in audited if run.status == "completed"
-        and all(item["status"] == "completed" for item in run.coverage.get("passes", []))
+        and all(item["status"] == "completed" for item in discovery_passes(run.coverage))
         and len(run.coverage.get("passes", [])) == 2
         and run.coverage.get("verification", {}).get("status") in {"completed", "not_needed"}
         and not run.coverage.get("limitations")]
     queries = list(dict.fromkeys(query for run in audited
-        for item in run.coverage.get("passes", []) for query in item.get("queries", [])))
+        for item in discovery_passes(run.coverage) for query in item.get("queries", [])))
     unresolved = session.scalar(select(func.count()).select_from(Candidate).where(
         Candidate.status == "pending", Candidate.origin == "ai", Candidate.baseline.is_(False),
         Candidate.verification_status != "supported"))

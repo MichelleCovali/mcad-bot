@@ -60,6 +60,8 @@ function runIssue(run) {
   if (run?.status === "interrupted") issues.push("The latest search was interrupted.");
   if (run?.status === "failed") issues.push("The latest search failed.");
   if (run?.status === "completed") {
+    if (coverage?.recentPass?.status === "failed") issues.push("The check for recent reports failed.");
+    if (coverage?.recentPass?.status === "skipped_provider") issues.push("OpenAI blocked the check for recent reports.");
     if (coverage?.verification?.status === "partial") issues.push("The latest search finished with partial verification.");
     if (coverage?.providerMessage) {
       if (Array.isArray(coverage.passes) && coverage.passes.some((pass) => pass?.status === "failed")) {
@@ -133,19 +135,29 @@ export function RunSearchCoverage({ coverage }) {
   const passes = Array.isArray(coverage.passes) ? coverage.passes : [];
   const completed = new Set(passes.filter((pass) => pass?.status === "completed").map((pass) => pass.name));
   const completedCount = ["primary", "gap_check"].filter((name) => completed.has(name)).length;
+  const recent = coverage.recentPass?.name === "recent" ? coverage.recentPass : null;
+  const recentStatus = passStatuses[recent?.status] || "Not recorded";
   const verification = coverage.verification || {};
   const groups = Array.isArray(verification.batches)
     ? verification.batches.filter((group) => group && typeof group === "object") : [];
   const reuse = coverage.resourceReuse;
   const limitations = recordedText(coverage.limitations);
   return <details className="workspace-card workspace-disclosure">
-    <summary>{completedCount} of 2 discovery passes completed · source verification: {verificationStatuses[verification.status] || "Not recorded"}</summary>
-    <p className="workspace-muted">Reporting window: {readableUTCDate(coverage.windowStart)} – {readableUTCDate(coverage.windowEnd)}.</p>
+    <summary>{completedCount} of 2 discovery passes completed{recent && ` · recent reports: ${recentStatus}`} · source verification: {verificationStatuses[verification.status] || "Not recorded"}</summary>
+    <p className="workspace-muted">{recent ? "Historical reporting window" : "Reporting window"}: {readableUTCDate(coverage.windowStart)} – {readableUTCDate(coverage.windowEnd)}.</p>
     {passes.filter((pass) => pass && typeof pass === "object").map((pass, index) => <section key={`${pass.name}-${index}`}>
       <h4>{passNames[pass.name] || "Discovery pass"}: {passStatuses[pass.status] || "Not recorded"}</h4>
       <p>{recordedCount(pass.leadsFound)} leads returned · {recordedCount(pass.sourceCount)} source URLs recorded</p>
       <SearchQueries queries={pass.queries} />
     </section>)}
+    {recent && <section aria-label="Recent reports">
+      <h4>Recent reports · {recentStatus}</h4>
+      <p className="workspace-muted">{readableUTCDate(recent.windowStart)} – {readableUTCDate(recent.windowEnd)} · up to {recordedCount(recent.maxToolCalls)} web actions</p>
+      {recent.status === "completed" && <p>{recordedCount(recent.leadsFound)} leads returned · {recordedCount(recent.sourceCount)} source URLs recorded</p>}
+      {recent.candidateLimitReached && <p className="status-callout is-warning">The recent search reached its lead limit. More reports may be available.</p>}
+      <SearchQueries queries={recent.queries} />
+      <p className="admin-help">This search checks recent reports while MCAD catches up on earlier dates. Only the two historical passes can advance the discovery checkpoint.</p>
+    </section>}
     <p>Verification: {recordedCount(verification.leadsSelected)} leads selected · {recordedCount(verification.leadsDeferred)} deferred · {recordedCount(verification.recheckedReports)} existing drafts rechecked · {recordedCount(verification.updatedReports)} drafts updated.</p>
     {groups.length > 0 && <section aria-label="Verification groups">
       <h4>Verification groups</h4>
@@ -160,7 +172,7 @@ export function RunSearchCoverage({ coverage }) {
       <p className="workspace-muted">{recordedCount(reuse.openedResources)} page opens recorded · {recordedCount(reuse.repeatedResourceOpens)} repeat page opens observed. Search tools may revisit a page; the journal records these repeats.</p>
     </section>}
     {limitations.length > 0 && <><h4>Remaining gaps and limits</h4><ul>{limitations.map((note, index) => <li key={`${index}-${note}`}>{note}</li>)}</ul></>}
-    <p className="admin-help">Both discovery passes and source verification share the run’s tool allowance. Completed searches do not establish complete coverage of the open web.</p>
+    <p className="admin-help">All searches and source verification share the run’s tool allowance. Completed searches do not establish complete coverage of the open web.</p>
   </details>;
 }
 

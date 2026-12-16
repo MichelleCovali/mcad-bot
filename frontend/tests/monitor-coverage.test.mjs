@@ -11,6 +11,9 @@ let RunSearchCoverage;
 let AutomaticReportingWindow;
 let monitorSettingsDraft;
 let UsagePanel;
+let TelegramAccess;
+let DeliveryHistory;
+let isTelegramUserId;
 
 before(async () => {
   server = await createServer({
@@ -24,9 +27,56 @@ before(async () => {
     "/src/components/AIMonitorSettings.jsx",
   ));
   ({ UsagePanel } = await server.ssrLoadModule("/src/components/UsagePanel.jsx"));
+  ({ TelegramAccess, DeliveryHistory, isTelegramUserId } = await server.ssrLoadModule("/src/components/TelegramSettings.jsx"));
 });
 
 after(async () => { await server?.close(); });
+
+function accessView(restricted, allowedUserIds, subscribedChatIds = ["101", "202", "-300"]) {
+  return renderToStaticMarkup(createElement(TelegramAccess, {
+    access: { restricted, allowedUserIds, subscribedChatIds, revision: 1 },
+    activeSubscribers: subscribedChatIds.length,
+  }));
+}
+
+test("only canonical personal Telegram IDs within the 52-bit range are accepted", () => {
+  for (const id of ["1", "4503599627370495"]) assert.equal(isTelegramUserId(id), true);
+  for (const id of ["0", "0123", "-300", "+123", "1.5", "1e2", "@example", "", " 12", 12, "4503599627370496"]) {
+    assert.equal(isTelegramUserId(id), false);
+  }
+});
+
+test("open mode keeps all opt-ins eligible even while preparing a list", () => {
+  const html = accessView(false, ["101", "303"]);
+  assert.match(html, /Open · 3 of 3 eligible/);
+  assert.match(html, /Anyone can subscribe/);
+  assert.match(html, /aria-label="Remove 101"/);
+  assert.match(html, /Not subscribed/);
+  assert.match(html, /aria-label="Add subscriber 202"/);
+  assert.doesNotMatch(html, /Add subscriber (101|-300)/);
+  assert.match(html, /<button[^>]*disabled="">Save access/);
+});
+
+test("restricted access counts only subscribed personal IDs and warns about zero recipients", () => {
+  const restricted = accessView(true, ["101", "303"]);
+  assert.match(restricted, /Restricted · 1 of 3 eligible/);
+  assert.match(restricted, /Groups and channels are excluded/);
+  assert.match(restricted, /\/id/);
+  assert.match(restricted, /\/subscribe/);
+  assert.match(restricted, /\/unsubscribe/);
+  for (const list of [[], ["303"]]) {
+    const empty = accessView(true, list);
+    assert.match(empty, /Restricted · 0 of 3 eligible/);
+    assert.match(empty, /No current subscribers will receive alerts/);
+  }
+});
+
+test("a full allow list still permits removals and blocks adding other subscribers", () => {
+  const html = accessView(true, Array.from({ length: 500 }, (_, i) => String(i + 1)), ["501"]);
+  assert.match(html, /The list is full/);
+  assert.match(html, /aria-label="Remove 500"/);
+  assert.match(html, /disabled="" aria-label="Add subscriber 501"/);
+});
 
 function noticeFor(...runs) {
   return renderToStaticMarkup(createElement(LatestRunNotice, { status: { effectiveEnabled: true, runs } }));
@@ -136,6 +186,46 @@ test("completed searches expose their queries while preserving the shared allowa
   assert.match(html, /interferencia GPS buques/);
   assert.match(html, /share the run’s tool allowance/);
   assert.match(html, /do not establish complete coverage of the open web/);
+  assert.doesNotMatch(html, /Recent reports|Historical reporting window/);
+});
+
+test("recent results during recovery show their own UTC interval without completing the historical sweep", () => {
+  const recentPass = {
+    name: "recent", status: "completed", candidateLimitReached: true,
+    windowStart: "2026-12-15T23:00:00Z", windowEnd: "2026-12-16T09:00:00Z",
+    queries: ["current port advisories"], leadsFound: 3, sourceCount: 6, maxToolCalls: 7,
+  };
+  const coverage = {
+    windowStart: "2026-12-07T03:00:00Z", windowEnd: "2026-12-08T05:00:00Z",
+    passes: [{ name: "primary", status: "completed" }, { name: "gap_check", status: "failed" }],
+    recentPass, verification: { status: "partial" },
+  };
+  const html = renderToStaticMarkup(createElement(RunSearchCoverage, { coverage }));
+  const utc = value => new Date(value).toLocaleString(undefined, { timeZone: "UTC" }) + " UTC";
+  assert.match(html, /1 of 2 discovery passes completed · recent reports: Completed · source verification: Partial results saved/);
+  assert.ok(html.includes(`Historical reporting window: ${utc(coverage.windowStart)} – ${utc(coverage.windowEnd)}`));
+  const section = html.split('<section aria-label="Recent reports">')[1].split("</section>")[0];
+  assert.ok(section.includes(`${utc(recentPass.windowStart)} – ${utc(recentPass.windowEnd)}`));
+  assert.match(section, /up to 7 web actions/);
+  assert.match(section, /3 leads returned · 6 source URLs recorded/);
+  assert.match(section, /current port advisories/);
+  assert.match(section, /reached its lead limit/);
+  assert.match(section, /Only the two historical passes can advance the discovery checkpoint/);
+});
+
+test("a failed recent search stays distinct from a completed historical pair and an empty result", () => {
+  const coverage = {
+    passes: [{ name: "primary", status: "completed" }, { name: "gap_check", status: "completed" }],
+    recentPass: { name: "recent", status: "failed", queries: ["new advisories"], leadsFound: 0, sourceCount: 0 },
+    verification: { status: "completed" },
+  };
+  const html = renderToStaticMarkup(createElement(RunSearchCoverage, { coverage }));
+  assert.match(html, /2 of 2 discovery passes completed · recent reports: Failed/);
+  assert.match(html, /new advisories/);
+  assert.doesNotMatch(html, /0 leads returned/);
+  assert.match(noticeFor({ status: "completed", coverage }), /The check for recent reports failed/);
+  coverage.recentPass.status = "skipped_provider";
+  assert.match(noticeFor({ status: "completed", coverage }), /OpenAI blocked the check for recent reports/);
 });
 
 test("partial verification shows group outcomes without reporting failure for the entire search", () => {
@@ -255,4 +345,15 @@ test("discovery usage charts priced runs and keeps missing estimates unmarked", 
   assert.match(graph, /Estimated spend for recent runs/);
   assert.doesNotMatch(graph, /Billable searches/);
   assert.doesNotMatch(graph, /Runs today/);
+});
+
+test("Telegram history reports recorded outcomes independently of manual tests", () => {
+  const view = (lastSentAt) => renderToStaticMarkup(createElement(DeliveryHistory, {
+    history: { sent: lastSentAt ? 7 : 0, retry: 1, failed: 2, lastSentAt },
+  }));
+  assert.match(view(null), /No recorded successful alerts/);
+  const html = view("2026-01-02T03:04:05Z");
+  assert.match(html, /Last accepted by Telegram/);
+  assert.match(html, /<dd>7<.dd>/);
+  assert.match(html, /excluding tests/);
 });

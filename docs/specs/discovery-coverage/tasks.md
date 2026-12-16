@@ -197,3 +197,17 @@ The failed live attempt estimated $0.509401; the additional verification estimat
 $0.162300. The fourth UTC-day attempt was explicitly counted with a temporary test-only
 four-run allowance, restored to three immediately afterward. The finite local pilot
 continues at three per UTC day with the original cutoff. No Agents API was configured.
+
+## Timely alerts during recovery
+
+- [x] Verify first corroboration via follow-up and source refresh, opt-in and private routing, suppression on duplicate, conflict or publication, and link selection.
+- [x] Verify current discovery alongside recovery, grounded priority, checkpoint safety, resource limits, deferred work and exact benchmarks with synthetic clients.
+- [x] Run isolated backend and frontend verification. The local run passed 532 backend tests and 23 subtests with SQLite, disposable PostgreSQL 17 and the opt-in workbook. Eight SQLite datetime warnings remain. All 69 frontend tests, the production build and four hosting checks passed.
+- [ ] Verify the merged Git revision on Railway and one authorized test notification. Record the deployment evidence on the release PR without publishing recipient details.
+
+A synthetic nine-day delay with 30 queued leads placed a new supported report
+in the first verification group and created a single subscriber delivery. All
+30 unresolved historical reports remained available. A failed historical pair
+could not advance the checkpoint. A missing second origin, a contradictory
+claim or missing evidence on an old queued message prevented subscriber alerts.
+These checks do not measure live discovery recall or actual device delivery.
