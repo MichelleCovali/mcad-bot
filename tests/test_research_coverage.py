@@ -194,10 +194,13 @@ def test_verifier_batch_reserves_room_for_corroboration_and_retains_omitted_lead
             "sourceUrls": [f"https://port-{index}.example.org/report"]})
     first = search(found)
     first["output"][0]["action"]["sources"] += [{"url": row["sourceUrls"][0]} for row in found["candidates"][1:]]
-    client = FakeClient(first, search(query="other maritime incidents"), response(verification(), opened=True))
+    client = FakeClient(first, search(query="other maritime incidents"), response(verification(), opened=True),
+                        response({"candidates": []}))
     result = run_monitor_once(factory, settings, client=client)
-    prompt = json.loads(client.requests[2]["input"][1]["content"])
-    assert len(prompt["leads"]) == prompt["maxCandidates"] == 3
+    prompts = [json.loads(request["input"][1]["content"]) for request in client.requests[2:]]
+    assert [len(prompt["leads"]) for prompt in prompts] == [2, 1]
+    assert [prompt["maxCandidates"] for prompt in prompts] == [2, 1]
+    assert sum(request["max_tool_calls"] for request in client.requests) == 15
     assert result["coverage"]["verification"]["leadsDeferred"] == 4
     assert len(result["coverage"]["deferredLeads"]) == 4
 
@@ -212,9 +215,11 @@ def test_verification_capacity_does_not_starve_complementary_search_results(moni
     gap["candidates"][0].update(title="Fictional AIS identity anomaly", sourceUrls=[URL_B])
     first = search(primary)
     first["output"][0]["action"]["sources"] += [{"url": row["sourceUrls"][0]} for row in primary["candidates"][1:]]
-    client = FakeClient(first, search(gap, "vessel AIS identity anomalies"), response(verification(), opened=True))
+    client = FakeClient(first, search(gap, "vessel AIS identity anomalies"), response(verification(), opened=True),
+                        response({"candidates": []}))
     result = run_monitor_once(factory, settings, client=client)
-    selected = json.loads(client.requests[2]["input"][1]["content"])["leads"]
+    selected = [lead for request in client.requests[2:]
+                for lead in json.loads(request["input"][1]["content"])["leads"]]
     assert len(selected) == 3
     assert any(lead["title"] == "Fictional AIS identity anomaly" for lead in selected)
     assert result["coverage"]["verification"]["leadsDeferred"] >= 1

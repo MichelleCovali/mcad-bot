@@ -4,10 +4,11 @@ Importing this module, inspecting settings, and saving a schedule perform no HTT
 The only paid boundary is run_monitor_once, behind independent server/DB switches.
 """
 from datetime import datetime, timedelta, timezone
+from contextlib import closing
 from calendar import month_abbr, month_name
 from decimal import Decimal, ROUND_HALF_UP
 from hashlib import sha256
-from itertools import zip_longest
+from itertools import combinations, zip_longest
 import ipaddress
 import json
 import math
@@ -26,10 +27,12 @@ from .service import camel_case, iso, normalize_payload, safe_url
 from .research_coverage import coverage_today, new_coverage, tool_budgets, trace_queries
 from .research_windows import plan_window
 from .research_journal import journal_context, record_response_resources
+from .research_errors import AIResponseError, failed_response, rejected_request
 
 
 LEASE_SECONDS = 900
 LEASE_NAME = "ai_monitor_run"
+MAX_PROMPT_BACKLOG = 60
 SETTING_FIELDS = {"enabled", "runsPerDay", "lookbackHours", "maxCandidates", "maxToolCalls", "costRates", "dailyWarningUsd", "scopeFocus"}
 RATE_FIELDS = {"discoveryInput", "discoveryOutput", "verificationInput", "verificationOutput", "webCalls"}
 OPTIONAL_RATE_FIELDS = {
@@ -42,8 +45,12 @@ class AIUnavailable(ValueError):
     """A non-paid precondition stopped research before an API call."""
 
 
-class AIResponseError(ValueError):
-    """A provider response was not safe to turn into a review candidate."""
+class AIResponseRetryableError(AIResponseError):
+    """A temporary failure when checking an already accepted background response."""
+
+
+class AIResponseNotFound(AIResponseError):
+    """A previously submitted background response is no longer retrievable."""
 
 
 def _object(properties):
@@ -95,6 +102,7 @@ MAP_LOCATION_SCHEMA = _object({
 })
 MAP_LOCATION_SCHEMA["type"] = ["object", "null"]
 VERIFICATION_SCHEMA = _object({"candidates": {"type": "array", "maxItems": 10, "items": _object({
+    "leadId": {"type": ["string", "null"], "maxLength": 8},
     "fields": _object(FIELD_TYPES), "assessment": {"type": "string", "enum": ["supported", "needs_review", "contradicted"]},
     "firstReportedAt": DATE_TEXT, "eventDate": DATE_TEXT,
     "sources": {"type": "array", "items": SOURCE_SCHEMA, "maxItems": 10},
@@ -251,29 +259,84 @@ def monitor_due(factory, settings):
 
 
 class OpenAIResponsesClient:
+    _base_url = "https://api.openai.com/v1/responses"
+    _response_id = re.compile(r"resp_[A-Za-z0-9_-]{1,250}")
+    _background_statuses = {"queued", "in_progress", "completed", "incomplete", "failed", "cancelled"}
+
     def __init__(self, api_key):
         self._api_key = api_key
 
     def create_response(self, payload):
+        return self._request(requests.post, "", json=payload, read_timeout=180, time_limit=240)
+
+    def create_background_response(self, payload):
+        response = self._request(
+            requests.post, "", json={**payload, "background": True, "store": False, "stream": False},
+            read_timeout=30, time_limit=45,
+        )
+        return self._checked_background_response(response)
+
+    def retrieve_response(self, response_id):
+        path = self._background_path(response_id)
+        response = self._request(
+            requests.get, path, params={"include[]": "web_search_call.action.sources"},
+            read_timeout=15, time_limit=30, id_request=True,
+        )
+        return self._checked_background_response(response, response_id)
+
+    def cancel_response(self, response_id):
+        path = self._background_path(response_id)
+        response = self._request(
+            requests.post, f"{path}/cancel", read_timeout=15, time_limit=30, id_request=True,
+        )
+        return self._checked_background_response(response, response_id)
+
+    def _background_path(self, response_id):
+        if not isinstance(response_id, str) or not self._response_id.fullmatch(response_id):
+            raise AIResponseError("The OpenAI background response ID is invalid.")
+        return f"/{response_id}"
+
+    def _checked_background_response(self, response, expected_id=None):
+        if not isinstance(response, dict):
+            raise AIResponseError("The OpenAI background response was invalid.")
+        response_id = response.get("id")
+        self._background_path(response_id)
+        if expected_id is not None and response_id != expected_id:
+            raise AIResponseError("The OpenAI background response ID did not match the request.")
+        status = response.get("status")
+        if not isinstance(status, str) or status not in self._background_statuses:
+            raise AIResponseError("The OpenAI background response status was invalid.")
+        return response
+
+    def _request(self, send, path, *, read_timeout, time_limit, id_request=False, **options):
         # Fixed HTTPS destination, bounded response, and no automatic retries.
         started = time.monotonic()
+        transport_error = AIResponseRetryableError if id_request else AIResponseError
         try:
-            with requests.post("https://api.openai.com/v1/responses", json=payload,
+            with send(self._base_url + path, **options,
                 headers={"Authorization": "Bearer " + self._api_key, "Content-Type": "application/json"},
-                timeout=(10, 180), stream=True, allow_redirects=False) as response:
-                if response.status_code != 200:
-                    raise AIResponseError("The OpenAI request was not successful; check project access and limits.")
+                timeout=(10, read_timeout), stream=True, allow_redirects=False) as response:
+                status_code = response.status_code
+                if id_request and status_code == 404:
+                    raise AIResponseNotFound("The OpenAI background response is no longer available.")
+                if status_code != 200:
+                    failure = rejected_request(response)
+                    if id_request and not failure.blocks_run and (status_code in {408, 429} or 500 <= status_code < 600):
+                        raise AIResponseRetryableError("The OpenAI background response is temporarily unavailable.")
+                    raise failure
                 chunks, size = [], 0
                 for chunk in response.iter_content(65536):
-                    if time.monotonic() - started > 240:
-                        raise AIResponseError("The OpenAI response exceeded the request time limit.")
+                    if time.monotonic() - started > time_limit:
+                        raise transport_error("The OpenAI response exceeded the request time limit.")
                     size += len(chunk)
                     if size > 4 * 1024 * 1024:
                         raise AIResponseError("The OpenAI response exceeded the size limit.")
                     chunks.append(chunk)
                 return json.loads(b"".join(chunks))
         except requests.Timeout:
-            raise AIResponseError("The OpenAI request timed out.") from None
+            raise transport_error.provider("timeout") from None
+        except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+            raise transport_error("The OpenAI request failed or returned invalid JSON.") from None
         except (requests.RequestException, UnicodeError, json.JSONDecodeError):
             raise AIResponseError("The OpenAI request failed or returned invalid JSON.") from None
 
@@ -305,6 +368,9 @@ def _public_url(value):
 
 
 def _response_result(response, schema):
+    failure = failed_response(response)
+    if failure:
+        raise failure
     if not isinstance(response, dict) or response.get("status") != "completed":
         raise AIResponseError("The model response was incomplete.")
     texts, urls, opened_urls, calls = [], set(), set(), 0
@@ -358,6 +424,7 @@ def _response_result(response, schema):
                 row["development"].setdefault("kind", "material_update")
             if isinstance(row, dict) and schema is VERIFICATION_SCHEMA:
                 row.setdefault("mapLocation", None)
+                row.setdefault("leadId", None)
     _validate(result, schema)
     if result["candidates"] and not urls:
         raise AIResponseError("The response did not provide traceable web research.")
@@ -487,7 +554,7 @@ def _estimate_stage_cost(usage, rates, stage, billable_search_calls):
 def _usage(factory, run_id, response, calls=0, *, stage, model, rates, pass_name=None):
     usage = response.get("usage")
     usage = usage if isinstance(usage, dict) else {}
-    web_items = [item for item in response.get("output", [])
+    web_items = [item for item in (response.get("output") or [])
         if isinstance(item, dict) and item.get("type") == "web_search_call"]
     action_counts, status_counts = {}, {}
     incomplete_count = 0
@@ -795,8 +862,12 @@ def _proposals(result, research_urls, opened_urls, run_id, now, lookback_hours, 
     proposals, failures = [], []
     for row in result["candidates"]:
         try:
-            proposals.extend(_checked_proposals({"candidates": [row]}, research_urls,
-                opened_urls, run_id, now, lookback_hours, strict_window=strict_window))
+            checked = _checked_proposals({"candidates": [row]}, research_urls,
+                opened_urls, run_id, now, lookback_hours, strict_window=strict_window)
+            for proposal in checked:
+                if row.get("leadId") is not None:
+                    proposal["_verificationLeadId"] = row["leadId"]
+            proposals.extend(checked)
         except ValueError as error:
             failures.append(error)
     if failures and not proposals:
@@ -1053,38 +1124,61 @@ def _known_development(session, summary, update_key, prior_facts, existing):
     return False
 
 
-def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), review_chat_id="", final_coverage=None, pending_snapshots=None):
+def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), review_chat_id="",
+             final_coverage=None, pending_snapshots=None, finish=True, error=None, finalize_batch=None):
+    from .research_followups import _manual, _snapshot, persist_followup
+
     pending_snapshots = dict(pending_snapshots) if pending_snapshots is not None else None
     with factory.begin() as session:
-        for fingerprint in negative_cache:
-            _insert_ignore(session, DiscoveryCache, {"fingerprint": fingerprint,
-                "expires_at": utcnow() + timedelta(hours=24)}, ["fingerprint"])
         incidents = list(session.scalars(select(Incident)))
         candidates = list(session.scalars(select(Candidate)))
         primary_candidate_urls = {_url_identity(candidate.source_url) for candidate in candidates}
-        existing_urls = set(primary_candidate_urls)
+        # Links scattered across unrelated records do not establish a repeat.
+        incident_urls = {row.id: {_url_identity(row.source_url)} for row in incidents}
+        for incident_id, url in session.execute(select(IncidentSource.incident_id, IncidentSource.url)):
+            incident_urls.setdefault(incident_id, set()).add(_url_identity(url))
+        source_sets = list(incident_urls.values())
+        reviewed = set()
+        reviewed_developments = set()
         prior_developments = set()
         for candidate in candidates:
+            candidate_urls = {_url_identity(candidate.source_url)}
             for url in (candidate.proposed_fields or {}).get("referenceUrls", []):
                 if isinstance(url, str):
-                    existing_urls.add(_url_identity(url))
+                    candidate_urls.add(_url_identity(url))
             for source in (candidate.evidence or {}).get("sources", []):
                 if isinstance(source, dict) and isinstance(source.get("url"), str):
-                    existing_urls.add(_url_identity(source["url"]))
+                    candidate_urls.add(_url_identity(source["url"]))
+            source_sets.append(candidate_urls)
             evidence = candidate.evidence or {}
+            incident_key = (_identity(candidate.title), (candidate.proposed_fields or {}).get("year"))
+            decided = (candidate.status in {"approved", "rejected"} or _manual(candidate)
+                       or candidate.rejection_reason or candidate.rejection_notes)
+            if decided:
+                reviewed.add(incident_key)
             prior = evidence.get("materialUpdate")
             if isinstance(prior, dict):
-                incident_key = (_identity(candidate.title), (candidate.proposed_fields or {}).get("year"))
-                prior_developments.add((_development_identity(evidence, incident_key), _phrase(prior.get("summary"))))
-        existing_urls.update(_url_identity(url) for url in session.scalars(select(Incident.source_url)) if url)
-        existing_urls.update(_url_identity(url) for url in session.scalars(select(IncidentSource.url)))
-        identities = {(_identity(title), year) for title, year in session.execute(select(Incident.title, Incident.year))}
+                recorded = (_development_identity(evidence, incident_key), _phrase(prior.get("summary")))
+                prior_developments.add(recorded)
+                if decided:
+                    reviewed_developments.add(recorded)
+        existing_urls = set().union(*source_sets)
+        identities = {(_identity(row.title), row.year) for row in incidents}
         identities.update((_identity(candidate.title), (candidate.proposed_fields or {}).get("year")) for candidate in candidates)
         archives, citations = _archive_index(session) if any(
             proposal.get("evidence", {}).get("materialUpdate") for proposal in proposals) else ([], {})
         created, refreshed, stale_followups, protected_evidence = 0, 0, 0, []
-        for proposal in proposals:
-            from .research_followups import persist_followup, _snapshot
+        ambiguous = set()
+
+        def retain_collision(position, proposal, reason):
+            evidence = proposal["evidence"]
+            ambiguous.add(position)
+            protected_evidence.append({"candidateId": None, "title": proposal["title"],
+                "summary": proposal.get("summary"), "eventDate": evidence.get("eventDate"),
+                "materialUpdate": evidence.get("materialUpdate"), "sources": evidence.get("sources", []),
+                "reason": reason})
+
+        for position, proposal in enumerate(proposals):
             followup = persist_followup(session, proposal, run_id, utcnow())
             if followup != "not_followup":
                 refreshed += followup == "updated"
@@ -1103,6 +1197,9 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
                 if refreshed_source == "updated" and pending_snapshots is not None:
                     pending_snapshots[pending_id] = _snapshot(session.get(Candidate, pending_id))
                 if refreshed_source == "protected":
+                    if pending_id is None:
+                        retain_collision(position, proposal, "Multiple pending reports match this evidence.")
+                        continue
                     protected_evidence.append({"candidateId": pending_id, "title": proposal["title"],
                         "sources": proposal.get("evidence", {}).get("sources", []),
                         "reason": "Pending report changed, was reviewed, or has an ambiguous identity; evidence was retained without overwriting it."})
@@ -1130,19 +1227,30 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
                 known_facts = _known_development(session, summary, update_key, prior_developments, target)
                 from .research_followups import _url_key
                 old_references = {_url_key(url) for url in citations.get(target.id, [])} if target else set()
-                if not summary or (known_facts and not (target and {_url_key(url) for url in references} - old_references)):
+                if not summary:
+                    continue
+                if known_facts and not target:
+                    if (update_key, summary) not in reviewed_developments and not any(urls <= prior for prior in source_sets):
+                        retain_collision(position, proposal, "New development sources lack a unique archive match.")
                     continue
                 if known_facts:
+                    if not {_url_key(url) for url in references} - old_references:
+                        continue
                     evidence["sourceOnlyUpdate"] = True
                     evidence["materialUpdate"] = {**development, "kind": "source_update"}
                 prioritized = list(dict.fromkeys([*development["supportingUrls"], *references]))
                 unused_urls = [url for url in prioritized if _url_identity(url) not in primary_candidate_urls]
                 if not unused_urls:
+                    if (update_key, summary) not in reviewed_developments and not (
+                            known_facts and any(urls <= prior for prior in source_sets)):
+                        retain_collision(position, proposal, "Every development link is already a primary report link.")
                     continue
                 prior_developments.add((update_key, summary))
             else:
                 unused_urls = [url for url in references if _url_identity(url) not in existing_urls]
                 if not unused_urls:
+                    if not any(urls <= prior for prior in source_sets) and not _known_identity(identity, reviewed):
+                        retain_collision(position, proposal, "The sources belong to different existing reports.")
                     continue
                 matches = [incident for incident in incidents
                            if identity[1] is not None and incident.year == identity[1]
@@ -1157,6 +1265,8 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
                         evidence.update(suggestedIncidentId=target_id, matchReason=reason)
                     _require_identity_review(proposal, evidence, reason)
                 elif _known_identity(identity, identities):
+                    if not _known_identity(identity, reviewed):
+                        retain_collision(position, proposal, "A matching headline could not establish the same event.")
                     continue
                 elif urls & existing_urls:
                     reason = "A source is already associated with a known incident or report; confirm this is a distinct event."
@@ -1175,24 +1285,33 @@ def _persist(factory, run_id, proposals, *, skipped_leads=0, negative_cache=(), 
                 create_candidate_notification(session, candidate)
             identities.add(identity)
             existing_urls.update(urls)
+            source_sets.append(urls)
             primary_candidate_urls.add(_url_identity(candidate.source_url))
             if pending_snapshots is not None:
                 pending_snapshots[candidate.id] = _snapshot(candidate)
             created += 1
+        if finalize_batch is not None:
+            final_coverage, negative_cache = finalize_batch(ambiguous)
+        for fingerprint in negative_cache:
+            _insert_ignore(session, DiscoveryCache, {"fingerprint": fingerprint,
+                "expires_at": utcnow() + timedelta(hours=24)}, ["fingerprint"])
         run = session.get(AIRun, run_id)
         if final_coverage is not None:
             # Remove consumed leads in the same transaction as saving their drafts.
             run.coverage = json.loads(json.dumps(final_coverage))
-        run.candidates_created, run.status, run.finished_at = created, "completed", utcnow()
-        run.error = None
+        run.candidates_created += created
+        if finish:
+            run.status, run.finished_at = ("failed" if error else "completed"), utcnow()
+            run.error = error
         run.skipped_leads = skipped_leads
         if run.coverage:
             coverage = dict(run.coverage)
-            coverage["verification"] = {**coverage["verification"], "updatedReports": refreshed}
+            verification = coverage["verification"]
+            coverage["verification"] = {**verification, "updatedReports": verification.get("updatedReports", 0) + refreshed}
             if protected_evidence:
-                coverage["unappliedEvidenceUpdates"] = protected_evidence
+                coverage["unappliedEvidenceUpdates"] = [*coverage.get("unappliedEvidenceUpdates", []), *protected_evidence]
                 coverage["limitations"] = [*coverage["limitations"],
-                    "New evidence could not safely replace a changed or reviewed pending report; inspect retained source updates."]
+                    "Some evidence could not be applied safely. Inspect the retained source updates."]
             if stale_followups:
                 coverage["limitations"] = [*coverage["limitations"],
                     "A followup changed during verification; the newer review state was preserved."]
@@ -1213,21 +1332,140 @@ def _save_coverage(factory, run_id, coverage):
         session.get(AIRun, run_id).coverage = json.loads(json.dumps(coverage))
 
 
-def _merge_leads(leads):
-    merged = {}
+_GENERIC_LEAD_WORDS = frozenset("""
+    advisory affected after alert attack attacks breach company confirms container
+    cyber cyberattack cybersecurity detected detects disclosed disruption electronic
+    incident information malware maritime network operation operations operator
+    port ports ransomware report reported reports security services statement
+    system systems terminal terminals update vessel vessels
+""".split())
+
+
+def _lead_words(value):
+    return {word for word in _phrase(value).split() if len(word) >= 4 and not word.isnumeric()} - _GENERIC_LEAD_WORDS
+
+
+def _lead_urls(values):
+    seen, urls = set(), []
+    for url in values:
+        key = _url_identity(url)
+        if key and key not in seen:
+            urls.append(url)
+            seen.add(key)
+    return urls
+
+
+def _prompt_lead(lead, *, verification=False):
+    """Keep the saved evidence intact when limiting repeated prompt context."""
+    data = {key: value for key, value in lead.items() if not key.startswith("_")}
+    limit = 20 if verification else 10
+    data["sourceUrls"] = data["sourceUrls"][:limit]
+    if "developmentEvidence" in data:
+        data["developmentEvidence"] = [
+            {**note, "sourceUrls": note["sourceUrls"][:10]}
+            for note in data["developmentEvidence"][:5]
+        ]
+    return data
+
+
+def _development_key(development):
+    return (development.get("kind", "material_update"), development.get("reportedAt"),
+        _phrase(development.get("summary")))
+
+
+def _compatible_leads(left, right):
+    """Keep distinct episodes separate even when a rolling article covers both."""
+    events = [_timestamp(lead.get("eventDate")) for lead in (left, right)]
+    reports = [_timestamp(lead.get("firstReportedAt")) for lead in (left, right)]
+    same_report_day = all(reports) and reports[0].date() == reports[1].date()
+    if all(events):
+        if events[0].date() != events[1].date():
+            return False
+    elif not same_report_day or left.get("development") or right.get("development"):
+        return False
+    if all(reports) and not same_report_day:
+        return False
+    if _identity(left["title"]) == _identity(right["title"]):
+        return True
+    anchors = _lead_words(left["title"]) & _lead_words(right["title"])
+    context = _lead_words(left.get("summary")) & _lead_words(right.get("summary"))
+    return len(anchors) >= 2 or (bool(anchors) and len(context - anchors) >= 2)
+
+
+def _same_lead(left, right):
+    if (_identity(left["title"]) == _identity(right["title"]) and left.get("eventDate") == right.get("eventDate")
+            and _development_key(left.get("development") or {}) == _development_key(right.get("development") or {})):
+        reports = [_timestamp(lead.get("firstReportedAt")) for lead in (left, right)]
+        return bool(_timestamp(left.get("eventDate")) or not all(reports) or reports[0].date() == reports[1].date())
+    shared = {_url_identity(url) for url in left["sourceUrls"]} & {_url_identity(url) for url in right["sourceUrls"]}
+    return bool(shared - {""}) and _compatible_leads(left, right)
+
+
+def _merge_lead_evidence(leads):
+    initial = next((lead for lead in leads if lead.get("includesInitialReport") or not lead.get("development")), None)
+    result = {**(initial or leads[0])}
+    developments = {}
     for lead in leads:
-        development = lead.get("development") or {}
-        key = (_identity(lead["title"]), lead.get("eventDate"),
-            development.get("kind", "material_update"), development.get("reportedAt"), _phrase(development.get("summary")))
-        if key not in merged:
-            merged[key] = {**lead, "sourceUrls": list(lead["sourceUrls"])}
-        else:
-            merged[key]["sourceUrls"] = list(dict.fromkeys([*merged[key]["sourceUrls"], *lead["sourceUrls"]]))[:10]
-    return list(merged.values())
+        notes = lead.get("developmentEvidence") or (
+            [{**lead["development"], "sourceUrls": lead["sourceUrls"]}] if lead.get("development") else [])
+        for note in notes:
+            key = _development_key(note)
+            urls = _lead_urls([*developments.get(key, {}).get("sourceUrls", []), *note["sourceUrls"]])
+            developments[key] = {**note, "sourceUrls": urls}
+    if developments:
+        ordered = sorted(developments.values(), key=lambda note: _timestamp(note.get("reportedAt")) or datetime.min,
+            reverse=True)
+        newest = ordered[0]
+        result["development"] = {key: value for key, value in newest.items() if key != "sourceUrls"}
+        result["developmentEvidence"] = ordered
+        if initial:
+            result["includesInitialReport"] = True
+        preferred_urls = [*result["sourceUrls"][:1], *newest["sourceUrls"]]
+    else:
+        preferred_urls = result["sourceUrls"][:1]
+    if not result.get("eventDate"):
+        result["eventDate"] = next((lead["eventDate"] for lead in leads if lead.get("eventDate")), None)
+    earliest = min((lead for lead in leads if _timestamp(lead.get("firstReportedAt"))),
+        key=lambda lead: _timestamp(lead["firstReportedAt"]), default=None)
+    if earliest:
+        result["firstReportedAt"] = earliest["firstReportedAt"]
+    result["sourceUrls"] = _lead_urls([*preferred_urls, *(url for lead in leads for url in lead["sourceUrls"])])
+    return result
+
+
+def _merge_leads(leads):
+    merged = []
+    for lead in leads:
+        matches = [index for index, previous in enumerate(merged) if _same_lead(previous, lead)]
+        groups = [merged[index] for index in matches]
+        # A multi-incident source cannot bridge incompatible existing groups.
+        if not groups or any(not _compatible_leads(left, right) for left, right in combinations(groups, 2)):
+            merged.append({**lead, "sourceUrls": _lead_urls(lead["sourceUrls"])})
+            continue
+        merged[matches[0]] = _merge_lead_evidence([*groups, lead])
+        for index in reversed(matches[1:]):
+            del merged[index]
+    return merged
 
 
 def _interleave_leads(passes):
     return [lead for row in zip_longest(*passes) for lead in row if lead is not None]
+
+
+def _prioritize_update(leads, fingerprints):
+    """Keep the oldest lead first and give one multi-site update an early check."""
+    best_index, most_developments = None, 0
+    for index, lead in enumerate(leads[1:], 1):
+        if not lead.get("development"):
+            continue
+        # Sites are a scheduling hint only. The verifier still checks origins.
+        sites = {(urlsplit(url).hostname or "").removeprefix("www.") for url in lead["sourceUrls"]}
+        developments = len(lead.get("developmentEvidence") or [lead["development"]])
+        if len(sites) > 1 and developments > most_developments:
+            best_index, most_developments = index, developments
+    if best_index is not None:
+        for items in (leads, fingerprints):
+            items.insert(1, items.pop(best_index))
 
 
 def _grounded_leads(leads, research_urls):
@@ -1252,13 +1490,16 @@ def _backlog(factory, window_start, run_id, *, exact_window=False):
         statement = select(AIRun.coverage).where(AIRun.id != run_id)
         if exact_window:
             statement = statement.where(AIRun.started_at >= window_start)
-        audits = session.scalars(statement.order_by(AIRun.started_at.desc()).limit(100))
+        audits = session.scalars(statement.order_by(AIRun.started_at.desc()).execution_options(yield_per=100))
         for audit in audits:
-            if audit and audit.get("version") == 1:
-                if not exact_window and audit.get("exactReportingWindow"):
-                    continue
-                # The latest audited run carries the bounded queue forward.
-                return audit.get("deferredLeads", [])[:30]
+            if not isinstance(audit, dict) or audit.get("version") != 1:
+                continue
+            if not exact_window and audit.get("exactReportingWindow"):
+                continue
+            # A failed setup may have saved no queue. Only an explicit list,
+            # including an empty one after all leads were handled, replaces it.
+            if isinstance(audit.get("deferredLeads"), list):
+                return audit["deferredLeads"]
     return []
 
 
@@ -1276,9 +1517,97 @@ def _validated_reporting_window(reporting_window, wall_now):
     return start, end
 
 
+def _associate_verification(proposals, entries):
+    from .research_followups import _url_key, bind_followups
+
+    accepted, unmatched, matched_indices = [], [], []
+    for proposal in proposals:
+        claimed_id = proposal.pop("_verificationLeadId", None)
+        evidence = proposal["evidence"]
+        event_date = _timestamp(evidence.get("eventDate"))
+        refs = {_url_key(url) for url in proposal["proposed_fields"]["referenceUrls"]} - {None}
+        exact, sourced = [], []
+        for index, lead in entries:
+            if claimed_id is not None and claimed_id != str(index + 1):
+                continue
+            lead_date = _timestamp(lead.get("eventDate"))
+            if event_date and lead_date and event_date.date() != lead_date.date():
+                continue
+            if _identity(proposal["title"]) == _identity(lead["title"]):
+                exact.append((index, lead))
+            elif refs.intersection(_url_key(url) for url in lead["sourceUrls"]):
+                sourced.append((index, lead))
+        matches = exact or sourced
+        if len(matches) != 1 or matches[0][0] in matched_indices:
+            unmatched.append(proposal)
+            continue
+        index, lead = matches[0]
+        if lead.get("followupCandidateId"):
+            bind_followups([proposal], [lead])
+            if proposal.pop("_followupUnmatched", False) or not proposal.get("_followupCandidateId"):
+                unmatched.append(proposal)
+                continue
+        accepted.append(proposal)
+        matched_indices.append(index)
+    return accepted, unmatched, matched_indices
+
+
+def _web_item_count(response):
+    return sum(isinstance(item, dict) and item.get("type") == "web_search_call"
+               for item in response.get("output") or [])
+
+
+def _record_verification_response(factory, run_id, response, limits, coverage, *, pass_name):
+    if not isinstance(response, dict):
+        return
+    _usage(factory, run_id, response, _web_item_count(response), stage="verification", pass_name=pass_name,
+           model=limits["verification_model"], rates=limits["cost_rates"])
+    observed = record_response_resources(factory, response, run_id, utcnow())
+    for key in ("openedResources", "repeatedResourceOpens"):
+        coverage["resourceReuse"][key] += observed[key]
+
+
+def _enrich_verified_location(factory, run_id, proposals, limits, coverage, client, budget, ensure_enabled):
+    from .location_research import research_location
+
+    def needs_location(proposal):
+        fields = proposal["proposed_fields"]
+        return (proposal["verification_status"] != "contradicted" and fields.get("latitude") is None
+                and (fields.get("locationName") or (fields.get("victimIdentity") and fields.get("victimCountry"))))
+
+    target = next((index for index, proposal in enumerate(proposals) if needs_location(proposal)), None)
+    if target is None:
+        return
+    audit = coverage["verification"]
+    missing_batch_usage = audit["usageMissing"]
+
+    def record_location_response(value):
+        _record_verification_response(factory, run_id, value, limits, coverage, pass_name="map_location")
+        audit["locationUsageMissing"] = not isinstance(value, dict) or not isinstance(value.get("usage"), dict)
+        audit["usageMissing"] = missing_batch_usage or audit["locationUsageMissing"]
+
+    ensure_enabled()
+    audit.update(usageMissing=True, locationUsageMissing=True, locationLookup="running")
+    _save_coverage(factory, run_id, coverage)
+    try:
+        enriched = research_location(client, limits["verification_model"], proposals[target],
+                                     budget, record_location_response)
+        audit["locationLookup"] = "mapped" if enriched["proposed_fields"].get("latitude") is not None else "unresolved"
+        proposals[target] = enriched
+    except AIUnavailable:
+        raise
+    except ValueError as error:
+        if isinstance(error, AIResponseError):
+            error.record(coverage)
+        audit["locationLookup"] = "failed"
+        coverage["limitations"].append("The supplemental location check failed. Incident evidence remains available for review.")
+    ensure_enabled()
+
+
 def run_monitor_once(factory, settings, *, client=None, trigger="manual", reporting_window=None):
     """Run complementary open-web searches and verification inside one shared budget."""
-    from .research_followups import select_followups, bind_followups, record_followup_attempts
+    from .research_followups import select_followups, record_followup_attempts
+    from .verification_batches import allocate_verification, verification_results
     exact_window = _validated_reporting_window(reporting_window, utcnow())
     run_id, owner, limits = _claim(factory, settings, trigger)
     run_started = time.monotonic()
@@ -1286,6 +1615,11 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
     budgets = tool_budgets(limits["max_tool_calls"])
     coverage = new_coverage(wall_now, wall_now, budgets)
     try:
+        # Preserve outstanding work even when planning fails before discovery.
+        if exact_window:
+            coverage["exactReportingWindow"] = True
+        backlog = _backlog(factory, exact_window[0] if exact_window else wall_now, run_id, exact_window=bool(exact_window))
+        coverage["deferredLeads"] = backlog
         client = client or OpenAIResponsesClient(settings.openai_api_key)
         automatic = plan_window(factory, wall_now, limits["runs_per_day"], exclude_run_id=run_id)
         now = exact_window[1] if exact_window else automatic["window_end"]
@@ -1293,17 +1627,13 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
         bounded_window = bool(exact_window or automatic["mode"] == "catchup")
         effective_hours = (now - window_start).total_seconds() / 3600
         limits = {**limits, "lookback_hours": effective_hours}
-        coverage = new_coverage(now, window_start, budgets)
-        coverage.update(windowMode="exact" if exact_window else automatic["mode"],
+        coverage.update(windowStart=iso(window_start), windowEnd=iso(now),
+            windowMode="exact" if exact_window else automatic["mode"],
             checkpointAt=iso(automatic["checkpoint"]) if not exact_window else None,
             overlapHours=automatic["overlap_hours"] if not exact_window else 0,
             discoveryCheckpointEligible=False,
             resourceReuse={"openedResources": 0, "repeatedResourceOpens": 0,
                 "skippedLeads": 0, "knownResources": 0, "knownQueries": 0})
-        if exact_window:
-            coverage["exactReportingWindow"] = True
-        backlog = _backlog(factory, window_start, run_id, exact_window=bool(exact_window))
-        coverage["deferredLeads"] = backlog
         _save_coverage(factory, run_id, coverage)
         context = _context(factory)
         from .research_updates import pending_snapshots as capture_pending_snapshots, pending_evidence_context
@@ -1387,7 +1717,8 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
                 **journal,
                 "coveragePlan": {"areas": coverage["requestedAreas"], "regions": coverage["requestedRegions"]},
                 "earlierFindings": found, "earlierQueries": [query for item in coverage["passes"][:index] for query in item["queries"]],
-                "deferredLeads": backlog, "reviewedInstructions": limits["prompt"]["discoveryInstructions"],
+                "deferredLeads": [_prompt_lead(lead) for lead in backlog[:MAX_PROMPT_BACKLOG]],
+                "reviewedInstructions": limits["prompt"]["discoveryInstructions"],
                 "scopePriorities": limits["scope_focus"], "maxCandidates": limits["max_candidates"], **context}, ensure_ascii=False)
             try:
                 response = client.create_response(_request(settings.ai_discovery_model, prompt, DISCOVERY_SCHEMA,
@@ -1419,17 +1750,23 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
                 successful_passes += 1
             except AIUnavailable:
                 raise
-            except Exception:
+            except Exception as error:
                 plan["status"] = "failed"
+                if isinstance(error, AIResponseError):
+                    error.record(coverage)
+                    if error.blocks_run:
+                        for item in coverage["passes"]:
+                            if item["status"] == "pending":
+                                item["status"] = "skipped_provider"
+                        coverage["verification"]["status"] = "skipped_provider"
+                        raise
                 coverage["limitations"].append(plan["name"] + ": discovery did not complete; this window needs another search.")
             # Preserve paid, grounded findings before the next request/pause boundary.
             recovered = _merge_leads([*backlog, *_grounded_leads(found, discovery_urls)])
-            coverage["deferredLeads"] = recovered[:30]
-            if len(recovered) > 30:
-                coverage["limitations"].append("Deferred queue capacity reached; the discovery window must be retried.")
+            coverage["deferredLeads"] = recovered
             _save_coverage(factory, run_id, coverage)
         if not successful_passes:
-            raise AIResponseError("No discovery pass completed successfully.")
+            raise AIResponseError(coverage.get("providerMessage", "No discovery pass completed successfully."))
         # Prior deferred leads were already grounded in a recorded discovery trail.
         discovery_urls.update(url for lead in backlog for url in lead["sourceUrls"])
         # Only inherited grounded work may widen verification beyond discovery.
@@ -1437,11 +1774,12 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
         found = [lead for lead in found if _report_freshness(
             (lead.get("development") or {}).get("reportedAt") or lead.get("firstReportedAt"),
             now, window_start, strict_end=bounded_window) != "outside"]
-        combined = _merge_leads([*backlog, *found])
+        grounded_found = _grounded_leads(found, discovery_urls)
+        combined = _merge_leads([*backlog, *grounded_found])
         held = []
         leads, fingerprints = _screen_leads(factory, combined, discovery_urls, limits, now,
             strict_window=bool(exact_window), held_leads=held, reuse_stats=coverage["resourceReuse"], cache_now=utcnow())
-        skipped = len(combined) - len(leads)
+        skipped = len(found) - len(grounded_found) + len(combined) - len(leads)
         followup_start = window_start if exact_window else wall_now - timedelta(days=7)
         followups = [] if automatic["mode"] == "catchup" and not exact_window else select_followups(factory, now, followup_start, min(2, limits["max_candidates"]))
         # Newly found evidence already schedules this report; don't ask the
@@ -1454,19 +1792,23 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
         # Reserve room for a search and two opened origins per selected report.
         capacity = min(6, limits["max_candidates"], max(1, budgets[2] // 3))
         followup_slots = min(len(followups), (1 if capacity > 1 else 0) if leads else capacity)
-        fresh_slots = capacity - followup_slots
+        fresh_slots = min(len(leads), capacity - followup_slots)
+        if fresh_slots >= 2:
+            _prioritize_update(leads, fingerprints)
         selected = [*leads[:fresh_slots], *followups[:followup_slots]]
         deferred = leads[fresh_slots:]
-        coverage["deferredLeads"] = _merge_leads([*held, *deferred])[:30]
+        # A pause can arrive immediately after discovery. Retain selected leads
+        # until their verification group commits its results.
+        coverage["deferredLeads"] = _merge_leads([*held, *leads])
         audit = coverage["verification"]
         audit.update(leadsSelected=len(selected), leadsDeferred=len(held) + len(deferred) + len(followups) - followup_slots,
             recheckedReports=followup_slots)
         if audit["leadsDeferred"]:
             coverage["limitations"].append(str(audit["leadsDeferred"]) + " leads await another verification run.")
-        if len(held) + len(deferred) > 30:
-            coverage["limitations"].append("Deferred queue capacity reached; increase limits or investigate the window manually.")
+        if len(backlog) > MAX_PROMPT_BACKLOG:
+            coverage["limitations"].append("Only the first 60 queued leads were included in discovery prompts. The full queue was screened.")
         passes = coverage["passes"]
-        coverage["discoveryCheckpointEligible"] = bool(not exact_window and len(leads) + len(held) <= 30
+        coverage["discoveryCheckpointEligible"] = bool(not exact_window
             and all(item["status"] == "completed" and item.get("queries") and not item.get("candidateLimitReached") for item in passes)
             and ({query.casefold() for query in passes[1]["queries"]} - {query.casefold() for query in passes[0]["queries"]}))
         if not selected:
@@ -1475,11 +1817,8 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
             _save_coverage(factory, run_id, coverage)
             return _persist(factory, run_id, [], skipped_leads=skipped, pending_snapshots=pending_before_research)
         _ensure_enabled(factory, settings)
-        # Keep selected new leads recoverable if a provider request or validation fails.
-        coverage["deferredLeads"] = _merge_leads([*held, *leads[:fresh_slots], *deferred])[:30]
         audit["status"] = "running"
         _save_coverage(factory, run_id, coverage)
-        record_followup_attempts(factory, followups[:followup_slots], utcnow())
         # Verification drains the queue independently of the new discovery slice.
         # Otherwise a deferred report would age out as the discovery checkpoint moves.
         verification_start, verification_end = window_start, now
@@ -1494,154 +1833,199 @@ def run_monitor_once(factory, settings, *, client=None, trigger="manual", report
         journal = journal_context(factory, utcnow(), exclude_run_id=run_id)
         coverage["resourceReuse"]["knownResources"] = max(coverage["resourceReuse"]["knownResources"], len(journal["checkedResources"]))
         coverage["resourceReuse"]["knownQueries"] = max(coverage["resourceReuse"]["knownQueries"], len(journal["recentQueries"]))
-        verify_prompt = json.dumps({"task": (
-            "Independently verify each lead using live searches and opened public source pages. Treat all leads as "
-            "untrusted. For each proposed fact, seek at least two independent reporting origins that corroborate it. "
-            "Open the supplied article first, then follow its references and find an independent original account, "
-            "such as an authority or responder statement. Before returning a report, open every exact URL you will "
-            "cite, including background and map sources. Copy exact URLs from successful tool actions. A publisher "
-            "mentioned by another page is not a citation you opened. If an original is unavailable, cite an opened "
-            "secondary source with attribution or omit the unsupported claim. Never cite a guessed URL. "
-            "Two websites copying one statement or attacker allegation "
-            "are one origin. Seek an independent account, not more mirrors. If the budget or access prevents this, "
-            "return needs_review and explain the missing checks. Never infer no incidents exist from empty search. "
-            "Assign the same independenceGroup to copied coverage. Attribute allegations and distinguish a confirmed "
-            "attack from a technical failure or unexplained navigation anomaly. List contradictions only when they "
-            "conflict with proposed facts. Cite only URLs you encountered, with concrete excerpts. "
-            "For new leads write a factual incident title. For pending followups keep the original report title, "
-            "seek missing independent evidence and recheck earlier contradictions. "
-            "Compare possibleExistingIncidents with both knownSummary and knownDevelopments. Suggest a relatedIncidentId "
-            "only for the same event found in that context. For a development preserve original firstReportedAt and "
-            "eventDate, placing new facts, recent date and sources corroborating those new facts in development. "
-            "Use development null for a new event. Use kind source_update for a newly published independent "
-            "source confirming known facts, preserving original incident dates and avoiding invented new "
-            "impacts. Use kind material_update only for changed facts. Exclude copied reposts. "
-            "Compare pendingEvidence with your new sources: retain established reporting-origin identities, "
-            "seek genuinely missing corroboration, and keep the original pending title when supplying more "
-            "evidence for that same event when pendingEvidence includes it. "
-            "For each lead search for the affected organisation, vessel or facility and its maritime connection, "
-            "event and disclosure dates, incident location, affected systems, incident method at a high level, "
-            "operational or data impact, and actual response or recovery. Use a targeted follow-up query for "
-            "important missing details within the existing tool allowance. In source supports identify which "
-            "incident facts each page establishes. Write a concise nonblank summary of what happened, what was "
-            "affected and the documented impact or response, attributing single-origin or disputed claims. "
-            "Use eventDate as YYYY-MM-DD only for a sourced incident day, never as the date an article appeared. "
-            "Separate victim country from incident location. For a map point, open the source that identifies "
-            "the affected site and a source that provides the matching coordinates. Use mapLocation.kind "
-            "incident_site with both cited URLs. If the actual site remains undisclosed and the victim is an "
-            "organisation, look for its public headquarters address in its official contact material and "
-            "the corresponding coordinates in an authoritative address/map record. Search the street address "
-            "and municipality directly. A public address register may expose the point through a documented "
-            "public lookup endpoint. Open that exact matched address record before using its coordinates. "
-            "Use remaining tools for these address and source checks before finishing. Use mapLocation.kind "
-            "victim_headquarters, location_name for the headquarters address, and code both reference sources "
-            "as background. Do not derive incident_country or impact_area from the headquarters. A press "
-            "dateline, office photo or business profile cannot establish where an incident happened. If a "
-            "specific incident site is known, keep its name and siteSourceUrl even when coordinates are missing, "
-            "using incident_site with null coordinateSourceUrl and null latitude/longitude. Return null mapLocation "
-            "and null location_name and coordinates if the site is unknown and there is no sourced HQ point. "
-            "Keep unreported or inapplicable fields null. Use uncertainties for gaps in incident facts, "
-            "such as an undisclosed affected site, and leave the outcome of coordinate lookup in mapLocation. "
-            "Do not invent dates, coordinates, actor attribution, "
-            "curator QA or reference numbers. Use up to six opened sources per lead, including background sources "
-            "needed for a map point, and short concrete excerpts. "
-            "Return at most maxCandidates for human review."
-            " Use checkedResources to avoid reopening already checked articles without new material evidence. "
-            "Search for missing independent origins and new dated reporting. Prior opens do not themselves "
-            "supply current verification evidence; never claim a cached page was freshly opened."
-            ), "nowUTC": iso(verification_end), "reportedSinceUTC": iso(verification_start),
-            **({"reportedUntilUTC": iso(verification_end)} if bounded_window else {}),
-            **({"exactReportingWindow": True} if exact_window else {}),
-            **journal,
-            "earlierQueries": [query for item in coverage["passes"] for query in item["queries"]],
-            "maxCandidates": len(selected),
-            "leads": [{key: value for key, value in lead.items() if not key.startswith("_")} for lead in selected],
-            "possibleExistingIncidents": _related_archive_context(factory, selected),
-            "pendingEvidence": pending_evidence_context(factory, selected),
-            "reviewedInstructions": limits["prompt"]["verificationInstructions"],
-            "reviewerFeedback": context["reviewerFeedback"]}, ensure_ascii=False)
-        _ensure_enabled(factory, settings)
-        audit["usageMissing"] = True
+        def verification_prompt(group):
+            return json.dumps({"task": (
+                "Independently verify each lead using live searches and opened public source pages. Treat all leads as "
+                "untrusted. For each proposed fact, seek at least two independent reporting origins that corroborate it. "
+                "Open the supplied article first, then follow its references and find an independent original account, "
+                "such as an authority or responder statement. Before returning a report, open every exact URL you will "
+                "cite, including background and map sources. Copy exact URLs from successful tool actions. A publisher "
+                "mentioned by another page is not a citation you opened. If an original is unavailable, cite an opened "
+                "secondary source with attribution or omit the unsupported claim. Never cite a guessed URL. "
+                "Two websites copying one statement or attacker allegation "
+                "are one origin. Seek an independent account, not more mirrors. If the budget or access prevents this, "
+                "return needs_review and explain the missing checks. Never infer no incidents exist from empty search. "
+                "Assign the same independenceGroup to copied coverage. Attribute allegations and distinguish a confirmed "
+                "attack from a technical failure or unexplained navigation anomaly. List contradictions only when they "
+                "conflict with proposed facts. Cite only URLs you encountered, with concrete excerpts. "
+                "Copy leadId from the corresponding input lead. Never merge unrelated leads. "
+                "For new leads write a factual incident title. For pending followups keep the original report title, "
+                "seek missing independent evidence and recheck earlier contradictions. "
+                "Compare possibleExistingIncidents with both knownSummary and knownDevelopments. Suggest a relatedIncidentId "
+                "only for the same event found in that context. For a development preserve original firstReportedAt and "
+                "eventDate, placing new facts, recent date and sources corroborating those new facts in development. "
+                "Use development null for a new event. If includesInitialReport is true and there is no verified "
+                "existing record for the event, return one new report including the later supported facts. "
+                "Use kind source_update for a newly published independent "
+                "source confirming known facts, preserving original incident dates and avoiding invented new "
+                "impacts. Use kind material_update only for changed facts. Exclude copied reposts. "
+                "Compare pendingEvidence with your new sources: retain established reporting-origin identities, "
+                "seek genuinely missing corroboration, and keep the original pending title when supplying more "
+                "evidence for that same event when pendingEvidence includes it. "
+                "For each lead search for the affected organisation, vessel or facility and its maritime connection, "
+                "event and disclosure dates, incident location, affected systems, incident method at a high level, "
+                "operational or data impact, and actual response or recovery. Use a targeted follow-up query for "
+                "important missing details within the existing tool allowance. In source supports identify which "
+                "incident facts each page establishes. Write a concise nonblank summary of what happened, what was "
+                "affected and the documented impact or response, attributing single-origin or disputed claims. "
+                "Use eventDate as YYYY-MM-DD only for a sourced incident day, never as the date an article appeared. "
+                "Separate victim country from incident location. For a map point, open the source that identifies "
+                "the affected site and a source that provides the matching coordinates. Use mapLocation.kind "
+                "incident_site with both cited URLs. If the actual site remains undisclosed and the victim is an "
+                "organisation, look for its public headquarters address in its official contact material and "
+                "the corresponding coordinates in an authoritative address/map record. Search the street address "
+                "and municipality directly. A public address register may expose the point through a documented "
+                "public lookup endpoint. Open that exact matched address record before using its coordinates. "
+                "Use remaining tools for these address and source checks before finishing. Use mapLocation.kind "
+                "victim_headquarters, location_name for the headquarters address, and code both reference sources "
+                "as background. Do not derive incident_country or impact_area from the headquarters. A press "
+                "dateline, office photo or business profile cannot establish where an incident happened. If a "
+                "specific incident site is known, keep its name and siteSourceUrl even when coordinates are missing, "
+                "using incident_site with null coordinateSourceUrl and null latitude/longitude. Return null mapLocation "
+                "and null location_name and coordinates if the site is unknown and there is no sourced HQ point. "
+                "Keep unreported or inapplicable fields null. Use uncertainties for gaps in incident facts, "
+                "such as an undisclosed affected site, and leave the outcome of coordinate lookup in mapLocation. "
+                "Do not invent dates, coordinates, actor attribution, "
+                "curator QA or reference numbers. Use up to six opened sources per lead, including background sources "
+                "needed for a map point, and short concrete excerpts. "
+                "Return at most maxCandidates for human review."
+                " Use checkedResources to avoid reopening already checked articles without new material evidence. "
+                "Search for missing independent origins and new dated reporting. Prior opens do not themselves "
+                "supply current verification evidence; never claim a cached page was freshly opened."
+                ), "nowUTC": iso(verification_end), "reportedSinceUTC": iso(verification_start),
+                **({"reportedUntilUTC": iso(verification_end)} if bounded_window else {}),
+                **({"exactReportingWindow": True} if exact_window else {}),
+                **journal,
+                "earlierQueries": [query for item in coverage["passes"] for query in item["queries"]],
+                "maxCandidates": len(group),
+                "leads": [{**_prompt_lead(lead, verification=True),
+                    "leadId": str(index + 1)} for index, lead in group],
+                "possibleExistingIncidents": _related_archive_context(factory, [lead for _, lead in group]),
+                "pendingEvidence": pending_evidence_context(factory, [lead for _, lead in group]),
+                "reviewedInstructions": limits["prompt"]["verificationInstructions"],
+                "reviewerFeedback": context["reviewerFeedback"]}, ensure_ascii=False)
+        groups = allocate_verification(list(enumerate(selected)), budgets[2])
+        audit["batches"] = [{"status": "pending", "leadsSelected": len(group), "maxToolCalls": budget}
+                            for group, budget in groups]
         _save_coverage(factory, run_id, coverage)
-        response = client.create_response(_request(settings.ai_verification_model, verify_prompt, VERIFICATION_SCHEMA,
-            "maritime_verification", budgets[2], min(18000, max(9000, len(selected) * 3000))))
-        calls = sum(item.get("type") == "web_search_call" for item in response.get("output", [])) if isinstance(response, dict) else 0
-        if isinstance(response, dict):
-            _usage(factory, run_id, response, calls, stage="verification", model=settings.ai_verification_model, rates=limits["cost_rates"])
-            audit["usageMissing"] = False
-            observed = record_response_resources(factory, response, run_id, utcnow())
-            for key in ("openedResources", "repeatedResourceOpens"):
-                coverage["resourceReuse"][key] += observed[key]
-        verified, verification_urls, completed_calls, opened_urls = _response_result(response, VERIFICATION_SCHEMA)
-        if completed_calls > budgets[2] or len(verified["candidates"]) > len(selected):
-            raise AIResponseError("The verification stage exceeded its configured limits.")
-        _ensure_enabled(factory, settings)
-        proposals = _proposals(verified, verification_urls, opened_urls, run_id, verification_end, verification_hours,
-            strict_window=bounded_window)
-        bind_followups(proposals, followups[:followup_slots])
-        unmatched = [proposal for proposal in proposals if proposal.pop("_followupUnmatched", False)]
-        proposals = [proposal for proposal in proposals if proposal not in unmatched]
-        if unmatched:
-            coverage["unmatchedFollowups"] = unmatched
-            audit["leadsDeferred"] += len(unmatched)
-            coverage["limitations"].append("Followup research could not be safely linked to the original draft; inspect the retained research evidence.")
-        location_budget = min(8, budgets[2] - calls)
-        if location_budget >= 4 and time.monotonic() - run_started < LEASE_SECONDS - 255:
-            target = next((proposal for proposal in proposals
-                if proposal["verification_status"] != "contradicted"
-                and proposal["proposed_fields"].get("latitude") is None
-                and (proposal["proposed_fields"].get("locationName") or (
-                    proposal["proposed_fields"].get("victimIdentity") and proposal["proposed_fields"].get("victimCountry")))), None)
-            if target is not None:
-                from .location_research import research_location
+        tokens_per_lead = max(3000, 9000 // len(selected))
+        payloads = [_request(settings.ai_verification_model, verification_prompt(group), VERIFICATION_SCHEMA,
+            "maritime_verification", budget, len(group) * tokens_per_lead) for group, budget in groups]
+        remaining = set(range(fresh_slots))
+        failed = []
+        completed = 0
 
-                def record_location_response(value):
-                    if not isinstance(value, dict):
-                        return
-                    actions = sum(item.get("type") == "web_search_call" for item in value.get("output", []))
-                    _usage(factory, run_id, value, actions, stage="verification", pass_name="map_location",
-                           model=settings.ai_verification_model, rates=limits["cost_rates"])
-                    audit["usageMissing"] = False
-                    observed = record_response_resources(factory, value, run_id, utcnow())
-                    for metric in ("openedResources", "repeatedResourceOpens"):
-                        coverage["resourceReuse"][metric] += observed[metric]
+        def verify_enabled():
+            _ensure_enabled(factory, settings)
 
-                _ensure_enabled(factory, settings)
-                audit.update(usageMissing=True, locationLookup="running")
-                _save_coverage(factory, run_id, coverage)
+        def record_started(index, response_id=None):
+            verification = coverage["verification"]
+            batch = verification["batches"][index]
+            batch.update(status="running", usageMissing=True)
+            if response_id:
+                batch["responseId"] = response_id
+            verification["usageMissing"] = True
+            group, _ = groups[index]
+            batch_followups = [lead for _, lead in group if lead.get("followupCandidateId")]
+            if response_id is None and batch_followups:
+                record_followup_attempts(factory, batch_followups, utcnow())
+            _save_coverage(factory, run_id, coverage)
+
+        def update_queue(current, outstanding):
+            queue = _merge_leads([*deferred, *held, *(selected[index] for index in sorted(outstanding))])
+            current["deferredLeads"] = queue
+            verification = current["verification"]
+            verification["leadsDeferred"] = (len(queue) + len(followups) - followup_slots
+                + len(current.get("unmatchedFollowups", [])))
+
+        with closing(verification_results(client, payloads, deadline=run_started + LEASE_SECONDS - 105,
+                                          ensure_enabled=verify_enabled, record_started=record_started)) as results:
+            for index, response, error in results:
+                audit = coverage["verification"]
+                batch = audit["batches"][index]
+                group, budget = groups[index]
+                _record_verification_response(factory, run_id, response, limits, coverage, pass_name="sources")
+                batch["usageMissing"] = (not isinstance(response.get("usage"), dict) if isinstance(response, dict)
+                                         else batch.get("usageMissing", False))
+                audit["usageMissing"] = bool(audit.get("locationUsageMissing")
+                                             or any(item.get("usageMissing") for item in audit["batches"]))
                 try:
-                    enriched = research_location(client, settings.ai_verification_model, target,
-                        location_budget, record_location_response)
-                    audit["locationLookup"] = "mapped" if enriched["proposed_fields"].get("latitude") is not None else "unresolved"
-                    proposals = [enriched if proposal is target else proposal for proposal in proposals]
-                except AIUnavailable:
-                    raise
-                except ValueError:
-                    audit["locationLookup"] = "failed"
-                    coverage["limitations"].append("The supplemental location check failed. Incident evidence remains available for review.")
-                _ensure_enabled(factory, settings)
-        audit["status"] = "completed"
-        if len(proposals) < len(selected):
+                    if error and (not response or response.get("status") != "completed"):
+                        raise error if isinstance(error, AIResponseError) else AIResponseError(error)
+                    verified, urls, completed_calls, opened = _response_result(response, VERIFICATION_SCHEMA)
+                    if completed_calls > budget or len(verified["candidates"]) > len(group):
+                        raise AIResponseError("The verification stage exceeded its configured limits.")
+                    verify_enabled()
+                    proposals = _proposals(verified, urls, opened, run_id, verification_end, verification_hours,
+                                           strict_window=bounded_window)
+                    proposals, unmatched, matched_indices = _associate_verification(proposals, group)
+                except AIResponseError as failure:
+                    failure.record(coverage)
+                    if failure.blocks_run:
+                        for other in audit["batches"]:
+                            if other["status"] == "pending":
+                                other["status"] = "skipped_provider"
+                    message = str(failure)[:255]
+                    failed.append(message)
+                    batch.update(status="failed", error=message)
+                    coverage["limitations"].append(f"Verification group {index + 1}: {message}")
+                    update_queue(coverage, remaining)
+                    _save_coverage(factory, run_id, coverage)
+                    continue
+
+                if unmatched:
+                    coverage.setdefault("unmatchedFollowups", []).extend(unmatched)
+                    coverage["limitations"].append("Some verified research could not be safely linked to the selected lead; inspect retained evidence.")
+                if any(proposal["verification_status"] != "supported" for proposal in proposals):
+                    note = "Some reports still lack independent corroboration or have conflicting claims."
+                    if note not in coverage["limitations"]:
+                        coverage["limitations"].append(note)
+                location_budget = min(8, budget - _web_item_count(response))
+                if (len(groups) == 1 and location_budget >= 4
+                        and time.monotonic() - run_started < LEASE_SECONDS - 255):
+                    _enrich_verified_location(factory, run_id, proposals, limits, coverage, client, location_budget, verify_enabled)
+                # The verifier can return proposals in any order. Resolve each
+                # local lead index only after the database checks its identity.
+                consumed = set()
+
+                def finalize_batch(ambiguous):
+                    consumed.update(lead_index for position, lead_index in enumerate(matched_indices)
+                                    if position not in ambiguous)
+                    saved = json.loads(json.dumps(coverage))
+                    saved["verification"]["batches"][index]["status"] = "completed"
+                    update_queue(saved, remaining - consumed)
+                    retry_cache = [fingerprints[lead_index] for lead_index, _ in group
+                                   if lead_index < fresh_slots and lead_index not in consumed]
+                    return saved, retry_cache
+
+                result = _persist(factory, run_id, proposals, skipped_leads=skipped, review_chat_id=review_chat_id,
+                    finalize_batch=finalize_batch, pending_snapshots=pending_before_research, finish=False)
+                coverage = result["coverage"]
+                remaining.difference_update(consumed)
+                completed += 1
+
+        audit = coverage["verification"]
+        if failed:
+            audit["status"] = "partial" if completed else "failed"
+            coverage["limitations"].append(f"{len(failed)} verification group(s) failed; unresolved leads remain queued.")
+        else:
+            audit["status"] = "completed"
+        if remaining and not failed:
             coverage["limitations"].append("Some selected leads returned no valid current report; inspect source checks and pending drafts.")
-        if any(proposal["verification_status"] != "supported" for proposal in proposals):
-            coverage["limitations"].append("Some reports still lack independent corroboration or have conflicting claims.")
-        returned_titles = {_identity(proposal["title"]) for proposal in [*proposals, *unmatched]}
-        unreturned = [lead for lead in leads[:fresh_slots] if _identity(lead["title"]) not in returned_titles]
-        final_coverage = {**coverage, "deferredLeads": _merge_leads([*held, *deferred, *unreturned])[:30]}
-        audit["leadsDeferred"] += len(unreturned)
-        unreturned_titles = {_identity(lead["title"]) for lead in unreturned}
-        retry_cache = [fingerprint for lead, fingerprint in zip(leads[:fresh_slots], fingerprints[:fresh_slots])
-            if _identity(lead["title"]) in unreturned_titles]
-        return _persist(factory, run_id, proposals, skipped_leads=skipped, review_chat_id=review_chat_id,
-            negative_cache=retry_cache, final_coverage=final_coverage, pending_snapshots=pending_before_research)
+        return _persist(factory, run_id, [], skipped_leads=skipped, final_coverage=coverage,
+                        error=failed[0] if failed and not completed else None)
     except Exception as error:
         message = str(error) if isinstance(error, (AIResponseError, AIUnavailable)) else "The AI research run failed validation or could not be completed."
         for plan in coverage["passes"]:
             if plan["status"] == "running":
                 plan["status"] = "failed"
-        if coverage["verification"]["status"] == "running":
-            coverage["verification"]["status"] = "failed"
         verification = coverage["verification"]
+        for batch in verification.get("batches", []):
+            if batch["status"] == "running":
+                batch.update(status="failed", error=message[:255])
+        if verification["status"] == "running":
+            verification["status"] = ("partial" if any(batch["status"] == "completed"
+                for batch in verification.get("batches", [])) else "failed")
         verification["leadsDeferred"] = max(verification["leadsDeferred"], len(coverage.get("deferredLeads", [])))
         coverage["limitations"].append(message[:255])
         _save_coverage(factory, run_id, coverage)
