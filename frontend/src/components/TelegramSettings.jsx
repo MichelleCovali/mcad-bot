@@ -1,42 +1,264 @@
 import { useEffect, useState } from "react";
 
+const MAX_USERS = 500;
+
+export function isTelegramUserId(id) {
+  return typeof id === "string" && /^[1-9][0-9]{0,15}$/.test(id) && Number(id) <= 4503599627370495;
+}
+
+export function TelegramAccess({ access, activeSubscribers, client, onSaved, onReload }) {
+  const [restricted, setRestricted] = useState(access.restricted);
+  const [ids, setIds] = useState(access.allowedUserIds);
+  const [input, setInput] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [stale, setStale] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  const allowed = new Set(ids);
+  const subscribers = new Set(access.subscribedChatIds);
+  const others = access.subscribedChatIds.filter(id => !allowed.has(id));
+  const eligible = restricted ? ids.filter(id => subscribers.has(id)).length : activeSubscribers;
+  const changed = restricted !== access.restricted || ids.length !== access.allowedUserIds.length
+    || access.allowedUserIds.some(id => !allowed.has(id));
+  const full = ids.length >= MAX_USERS;
+  const pendingId = input.trim();
+  const invalid = !pendingId ? "" : !isTelegramUserId(pendingId)
+    ? "Enter the positive number from /id without spaces, signs or leading zeros."
+    : allowed.has(pendingId) ? "This ID is already on the list." : "";
+
+  function edit() {
+    setError("");
+    setSaved(false);
+  }
+
+  function add(id) {
+    if (busy || stale || full || !isTelegramUserId(id) || allowed.has(id)) return;
+    edit();
+    setIds([...ids, id]);
+    if (pendingId === id) setInput("");
+  }
+
+  async function save() {
+    if (busy || stale || !changed || pendingId) return;
+    edit();
+    setBusy(true);
+    try {
+      const updated = await client.saveTelegramAccess({ restricted, allowedUserIds: ids, revision: access.revision });
+      setRestricted(updated.restricted);
+      setIds(updated.allowedUserIds);
+      onSaved(updated);
+      setSaved(true);
+    } catch (failure) {
+      if (failure.status === 409) setStale(true);
+      else setError(failure.message);
+    } finally { setBusy(false); }
+  }
+
+  return <section className="workspace-card telegram-section telegram-access" aria-labelledby="telegram-access-heading">
+    <div className="telegram-row">
+      <h2 id="telegram-access-heading">Subscriber access</h2>
+      <span className="workspace-muted">{changed ? "Unsaved changes" : "Saved settings"}</span>
+    </div>
+    <fieldset disabled={busy || stale}>
+      <label className="monitor-toggle telegram-switch">
+        <input type="checkbox" checked={restricted} onChange={event => {
+          edit();
+          setRestricted(event.target.checked);
+        }} />
+        Only send alerts to allowed user IDs
+      </label>
+      <div className={`status-callout ${restricted && !eligible ? "is-warning" : "is-neutral"}`} role="status">
+        <div>
+          <strong>{changed ? "After saving" : "Current access"} · {restricted ? "Restricted" : "Open"} · {eligible} of {activeSubscribers} eligible</strong>
+          <p>{!restricted ? "Anyone can subscribe. You can prepare a list before turning on restrictions."
+            : !eligible ? "No current subscribers will receive alerts. An empty list pauses all subscriber alerts."
+              : "Only listed subscribers can receive alerts. Groups and channels are excluded."}</p>
+        </div>
+      </div>
+      <p className="admin-help">Users can find their number with <code>/id</code> in a private chat, then use <code>/subscribe</code> or <code>/unsubscribe</code>.</p>
+      <form className="workspace-inline-form" onSubmit={event => { event.preventDefault(); add(pendingId); }}>
+        <label>Telegram user ID
+          <input type="text" inputMode="numeric" placeholder="Enter a numeric ID" autoComplete="off" disabled={full && !pendingId}
+            value={input} aria-invalid={Boolean(invalid)} aria-describedby="telegram-id-note"
+            onChange={event => { edit(); setInput(event.target.value); }} />
+        </label>
+        <button type="submit" className="secondary-action" disabled={full || !pendingId || Boolean(invalid)}>Add ID</button>
+      </form>
+      <p id="telegram-id-note" className="workspace-muted" role="status">
+        {full ? "The list is full. Remove an ID before adding another." : invalid || (pendingId ? "Add this ID or clear the field before saving." : "")}
+      </p>
+      <div className="telegram-lists">
+        <div>
+          <h4>Allowed IDs · {ids.length} of {MAX_USERS}</h4>
+          {ids.length === 0 ? <p className="workspace-muted">Add a user ID or choose an existing subscriber.</p> :
+            <ul aria-label="Allowed user IDs">{ids.map(id => <li className="telegram-row" key={id}>
+              <span><code>{id}</code><small>{subscribers.has(id) ? "Subscribed" : "Not subscribed"}</small></span>
+              <button type="button" className="secondary-action tertiary-action" aria-label={`Remove ${id}`}
+                onClick={() => { edit(); setIds(ids.filter(item => item !== id)); }}>Remove</button>
+            </li>)}</ul>}
+        </div>
+        <div>
+          <h4>Subscribers outside the list · {others.length}</h4>
+          {others.length === 0 ? <p className="workspace-muted">No other subscribers.</p> :
+            <ul aria-label="Subscribers outside the list">{others.map(id => <li className="telegram-row" key={id}>
+              <code>{id}</code>
+              {isTelegramUserId(id)
+                ? <button type="button" className="secondary-action tertiary-action" disabled={full}
+                    aria-label={`Add subscriber ${id}`} onClick={() => add(id)}>Add to list</button>
+                : <small>Personal IDs only</small>}
+            </li>)}</ul>}
+        </div>
+      </div>
+    </fieldset>
+    <p className="admin-help">{restricted && changed && access.subscribedChatIds.some(id => !allowed.has(id) && (!access.restricted || access.allowedUserIds.includes(id)))
+        ? "Saving will cancel unsent alerts for excluded subscribers. Their subscriptions will stay on file."
+        : "Adding an ID does not subscribe the user or grant review permissions."}</p>
+    {error && <p className="inline-error" role="alert">{error}</p>}
+    {stale && <p className="inline-error" role="alert">Another administrator changed access. Reload the latest list and reapply your changes.</p>}
+    {saved && <p className="success-message" role="status">Telegram access saved.</p>}
+    <div className="admin-actions">
+      <button type="button" className="primary-action" disabled={busy || stale || !changed || Boolean(pendingId)} onClick={save}>
+        {busy ? "Saving…" : "Save access"}
+      </button>
+      <button type="button" className="secondary-action" disabled={busy} onClick={onReload}>
+        {stale || changed || pendingId ? "Discard edits and reload" : "Refresh subscribers"}
+      </button>
+    </div>
+  </section>;
+}
+
+export function DeliveryHistory({ history }) {
+  const last = history.lastSentAt ? new Date(history.lastSentAt) : null;
+  return <section className="workspace-card telegram-section">
+    <h2>Delivery history</h2>
+    <dl className="telegram-totals">
+      <div><dt>Sent</dt><dd>{history.sent}</dd></div>
+      <div><dt>Retrying</dt><dd>{history.retry}</dd></div>
+      <div><dt>Failed</dt><dd>{history.failed}</dd></div>
+    </dl>
+    <p className="admin-help">{last && Number.isFinite(last.getTime())
+      ? <>Last accepted by Telegram <time dateTime={history.lastSentAt}>{last.toLocaleString()}</time>.</>
+      : "No recorded successful alerts yet."} Counts include draft and publication alerts, excluding tests.</p>
+  </section>;
+}
+
 export function TelegramSettings({ client }) {
   const [status, setStatus] = useState(null);
-  const [busy, setBusy] = useState(false);
+  const [bot, setBot] = useState(null);
+  const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
+  const [testError, setTestError] = useState("");
+  const [sent, setSent] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
     const controller = new AbortController();
-    client.telegramStatus({ signal: controller.signal }).then(setStatus).catch((failure) => {
+    client.telegramStatus({ signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setStatus(result);
+    }).catch(failure => {
       if (!controller.signal.aborted) setError(failure.message);
     });
     return () => controller.abort();
-  }, [client]);
-  async function sendTest() {
-    if (busy) return;
-    setBusy(true);
+  }, [client, attempt]);
+
+  function reload() {
     setError("");
-    setMessage("");
-    try {
-      await client.testTelegram();
-      setMessage("Test notification sent. No AI search or incident publication was started.");
-    } catch (failure) { setError(failure.message); }
-    finally { setBusy(false); }
+    setTestError("");
+    setStatus(null);
+    setSent(false);
+    setAttempt(attempt + 1);
   }
-  return <details className="workspace-card">
-    <summary>Telegram notifications</summary>
-    <p>The review chat receives the proposed incident description and sources. An authorized editor can accept the report or reject it with an explanation.</p>
-    {status && <dl className="fact-list">
-      <div><dt>Bot configuration</dt><dd>{status.configured ? "Bot connected." : "Bot is not configured."}</dd></div>
-      <div><dt>Active subscribers</dt><dd>{status.activeSubscribers}</dd></div>
-      <div><dt>Pending deliveries</dt><dd>{status.pendingDeliveries}</dd></div>
-    </dl>}
-    {status && <p>{status.reviewConfigured ? "Editorial review chat is configured." : "Set the editorial chat and reviewer IDs on the server to review reports in Telegram."}</p>}
-    <p className="admin-help">Send one clearly labelled test to the configured test chat. This does not run AI or publish an incident.</p>
+
+  async function run(action) {
+    if (busy) return;
+    setBusy(action);
+    try {
+      if (action === "check") {
+        setError("");
+        setBot(null);
+        setBot(await client.checkTelegram());
+      } else if (action === "test") {
+        setTestError("");
+        setSent(false);
+        await client.testTelegram();
+        setSent(true);
+      }
+    } catch (failure) {
+      if (action === "test") setTestError(failure.message);
+      else setError(failure.message);
+    }
+    finally { setBusy(""); }
+  }
+
+  async function saved(access) {
+    setStatus(previous => previous && { ...previous, access, activeSubscribers: access.subscribedChatIds.length });
+    try {
+      const updated = await client.telegramStatus();
+      setStatus(previous => previous?.access?.revision === access.revision
+        ? { ...previous, pendingDeliveries: updated.pendingDeliveries, deliveryHistory: updated.deliveryHistory } : previous);
+    } catch { /* The policy is saved. The next refresh will update queue counts. */ }
+  }
+
+  return <div className="workspace-stack telegram-settings">
     {error && <p className="inline-error" role="alert">{error}</p>}
-    {message && <p className="success-message" role="status">{message}</p>}
-    <button type="button" className="secondary-action" onClick={sendTest} disabled={busy || !status?.configured || !status?.testChatConfigured}>
-      {busy ? "Sending test…" : "Send Telegram test notification"}
-    </button>
-  </details>;
+    {!status && (error ? <button className="secondary-action" type="button" onClick={reload}>Retry</button>
+      : <p className="workspace-muted" role="status">Loading Telegram settings…</p>)}
+    {status && <>
+      <section className="workspace-card telegram-connection" aria-label="Bot connection">
+        <div className="telegram-bot">
+          <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+            <circle cx="20" cy="20" r="20" fill="var(--primary-light)" />
+            <path d="M30 10L10 19l8 3 3 8 9-20ZM18 22l12-12" fill="none" stroke="var(--primary)" strokeWidth="2" strokeLinejoin="round" />
+          </svg>
+          <div>
+            <h2>{bot ? `@${bot.username}` : "Notification bot"}</h2>
+            <span className="workspace-muted">{bot ? "Identity verified" : status.configured ? "Token configured" : "Token missing"}</span>
+          </div>
+        </div>
+        <dl>
+          <div><dt>Polling</dt><dd className={`status-badge ${status.pollingEnabled && !bot?.webhookConfigured ? "is-success" : "is-warning"}`}>
+            {bot?.webhookConfigured ? "Blocked" : status.pollingEnabled ? "Enabled" : "Disabled"}
+          </dd></div>
+          <div><dt>Subscriptions</dt><dd>{status.activeSubscribers}</dd></div>
+          <div><dt>Pending alerts</dt><dd>{status.pendingDeliveries}</dd></div>
+        </dl>
+        <button type="button" className="secondary-action" title="Check bot identity without sending a message" onClick={() => run("check")} disabled={Boolean(busy) || !status.configured}>
+          {busy === "check" ? "Checking…" : "Check bot"}
+        </button>
+        {bot && <p className={bot.webhookConfigured ? "status-callout is-warning" : "workspace-muted"} role="status">
+          {bot.webhookConfigured ? "A webhook is active. MCAD cannot poll for commands until it is removed." : "Telegram responded. No webhook is configured."}
+          {" "}{bot.pendingUpdates} pending updates. This check sends no messages.
+        </p>}
+      </section>
+      <div className="telegram-layout">
+        {status.access ? <TelegramAccess access={status.access} activeSubscribers={status.activeSubscribers} client={client}
+          onSaved={saved} onReload={reload} />
+          : <p className="workspace-card workspace-muted">Access settings are unavailable on this server.</p>}
+        <div className="workspace-stack telegram-tools">
+          {status.deliveryHistory && <DeliveryHistory history={status.deliveryHistory} />}
+          <section className="workspace-card telegram-section">
+            <h2>Editorial review</h2>
+            <span className={`status-badge ${status.reviewConfigured ? "is-success" : "is-neutral"}`}>
+              {status.reviewConfigured ? "Private chat enabled" : "Web review only"}
+            </span>
+            <p className="admin-help">{status.reviewConfigured
+              ? "Drafts go to the private review chat. Authorized editors can approve supported reports or explain a rejection."
+              : "Editors review drafts in the web queue. Eligible subscribers may receive early alerts for supported new reports."}</p>
+          </section>
+          <section className="workspace-card telegram-section" aria-labelledby="telegram-test-heading">
+            <h2 id="telegram-test-heading">Test notification</h2>
+            <p className="admin-help">{status.testChatConfigured
+              ? "Send one message to the configured test chat, separate from the subscriber list. No AI search or publication."
+              : "Configure the test chat ID on the server to send a separate test message."}</p>
+            {testError && <p className="inline-error" role="alert">{testError}</p>}
+            {sent && <p className="success-message" role="status">Test notification sent.</p>}
+            <button type="button" className="secondary-action" onClick={() => run("test")} disabled={Boolean(busy) || !status.configured || !status.testChatConfigured}>
+              {busy === "test" ? "Sending test…" : "Send test message"}
+            </button>
+          </section>
+        </div>
+      </div>
+    </>}
+  </div>;
 }

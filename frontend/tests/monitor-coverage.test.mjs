@@ -11,6 +11,9 @@ let RunSearchCoverage;
 let AutomaticReportingWindow;
 let monitorSettingsDraft;
 let UsagePanel;
+let TelegramAccess;
+let DeliveryHistory;
+let isTelegramUserId;
 
 before(async () => {
   server = await createServer({
@@ -24,9 +27,56 @@ before(async () => {
     "/src/components/AIMonitorSettings.jsx",
   ));
   ({ UsagePanel } = await server.ssrLoadModule("/src/components/UsagePanel.jsx"));
+  ({ TelegramAccess, DeliveryHistory, isTelegramUserId } = await server.ssrLoadModule("/src/components/TelegramSettings.jsx"));
 });
 
 after(async () => { await server?.close(); });
+
+function accessView(restricted, allowedUserIds, subscribedChatIds = ["101", "202", "-300"]) {
+  return renderToStaticMarkup(createElement(TelegramAccess, {
+    access: { restricted, allowedUserIds, subscribedChatIds, revision: 1 },
+    activeSubscribers: subscribedChatIds.length,
+  }));
+}
+
+test("only canonical personal Telegram IDs within the 52-bit range are accepted", () => {
+  for (const id of ["1", "4503599627370495"]) assert.equal(isTelegramUserId(id), true);
+  for (const id of ["0", "0123", "-300", "+123", "1.5", "1e2", "@example", "", " 12", 12, "4503599627370496"]) {
+    assert.equal(isTelegramUserId(id), false);
+  }
+});
+
+test("open mode keeps all opt-ins eligible even while preparing a list", () => {
+  const html = accessView(false, ["101", "303"]);
+  assert.match(html, /Open · 3 of 3 eligible/);
+  assert.match(html, /Anyone can subscribe/);
+  assert.match(html, /aria-label="Remove 101"/);
+  assert.match(html, /Not subscribed/);
+  assert.match(html, /aria-label="Add subscriber 202"/);
+  assert.doesNotMatch(html, /Add subscriber (101|-300)/);
+  assert.match(html, /<button[^>]*disabled="">Save access/);
+});
+
+test("restricted access counts only subscribed personal IDs and warns about zero recipients", () => {
+  const restricted = accessView(true, ["101", "303"]);
+  assert.match(restricted, /Restricted · 1 of 3 eligible/);
+  assert.match(restricted, /Groups and channels are excluded/);
+  assert.match(restricted, /\/id/);
+  assert.match(restricted, /\/subscribe/);
+  assert.match(restricted, /\/unsubscribe/);
+  for (const list of [[], ["303"]]) {
+    const empty = accessView(true, list);
+    assert.match(empty, /Restricted · 0 of 3 eligible/);
+    assert.match(empty, /No current subscribers will receive alerts/);
+  }
+});
+
+test("a full allow list still permits removals and blocks adding other subscribers", () => {
+  const html = accessView(true, Array.from({ length: 500 }, (_, i) => String(i + 1)), ["501"]);
+  assert.match(html, /The list is full/);
+  assert.match(html, /aria-label="Remove 500"/);
+  assert.match(html, /disabled="" aria-label="Add subscriber 501"/);
+});
 
 function noticeFor(...runs) {
   return renderToStaticMarkup(createElement(LatestRunNotice, { status: { effectiveEnabled: true, runs } }));
@@ -255,4 +305,15 @@ test("discovery usage charts priced runs and keeps missing estimates unmarked", 
   assert.match(graph, /Estimated spend for recent runs/);
   assert.doesNotMatch(graph, /Billable searches/);
   assert.doesNotMatch(graph, /Runs today/);
+});
+
+test("Telegram history reports recorded outcomes independently of manual tests", () => {
+  const view = (lastSentAt) => renderToStaticMarkup(createElement(DeliveryHistory, {
+    history: { sent: lastSentAt ? 7 : 0, retry: 1, failed: 2, lastSentAt },
+  }));
+  assert.match(view(null), /No recorded successful alerts/);
+  const html = view("2026-01-02T03:04:05Z");
+  assert.match(html, /Last accepted by Telegram/);
+  assert.match(html, /<dd>7<.dd>/);
+  assert.match(html, /excluding tests/);
 });

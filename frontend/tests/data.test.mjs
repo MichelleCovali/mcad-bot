@@ -63,6 +63,36 @@ test("Telegram checks are explicit authenticated requests and never start AI", a
   assert.ok(calls.every(([url]) => !url.includes("ai-monitor")));
 });
 
+test("Telegram access sends only the edited policy and revision, separately from a read-only bot check", async () => {
+  const calls = [];
+  const client = createWorkspaceClient({ fetchImpl: async (url, options) => {
+    calls.push({ url, ...options });
+    return { ok: true, json: async () => ({ revision: 5 }) };
+  } });
+  const policy = { restricted: true, allowedUserIds: ["4503599627370495"], revision: 4 };
+  const updated = await client.saveTelegramAccess({ ...policy, subscribedChatIds: ["-200"], eligibleSubscribers: 0 });
+  assert.equal(updated.revision, 5);
+  await client.checkTelegram();
+  assert.deepEqual(calls.map(x => [x.url, x.method]), [
+    ["/api/admin/telegram/access", "PUT"],
+    ["/api/admin/telegram/check", "POST"],
+  ]);
+  assert.deepEqual(JSON.parse(calls[0].body), policy);
+  assert.equal(calls[1].body, undefined);
+  assert.ok(calls.every(x => x.credentials === "same-origin" && x.headers["X-MCAD-Request"] === "1"));
+});
+
+test("a stale Telegram edit returns 409 without silently retrying the write", async () => {
+  let requests = 0;
+  const client = createWorkspaceClient({ fetchImpl: async () => {
+    requests++;
+    return { ok: false, status: 409, json: async () => ({ detail: "Reload access." }) };
+  } });
+  await assert.rejects(client.saveTelegramAccess({ restricted: true, allowedUserIds: [], revision: 0 }),
+    { status: 409, message: "Reload access." });
+  assert.equal(requests, 1);
+});
+
 test("Telegram review links open pending or already-reviewed reports without writes", async () => {
   const pending = { id: "candidate-one", status: "pending" };
   const paths = [];

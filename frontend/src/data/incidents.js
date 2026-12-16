@@ -377,6 +377,9 @@ function adminMethods(request) {
         body: { decision, reason },
       }),
     telegramStatus: ({ signal } = {}) => request("/admin/telegram", { signal }),
+    checkTelegram: () => request("/admin/telegram/check", { method: "POST" }),
+    saveTelegramAccess: ({ restricted, allowedUserIds, revision }) =>
+      request("/admin/telegram/access", { method: "PUT", body: { restricted, allowedUserIds, revision } }),
     testTelegram: () => request("/admin/telegram/test", { method: "POST" }),
     aiStatus: ({ signal } = {}) => request("/admin/ai-monitor", { signal }),
     saveAISettings: (settings) =>
