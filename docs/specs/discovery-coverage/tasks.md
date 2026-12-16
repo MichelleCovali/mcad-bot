@@ -1,5 +1,48 @@
 # Discovery coverage tasks
 
+## Search recovery, 16 December
+
+- [x] Check pause, setup failure, explicit empty queues and restart with more than 60 leads. Inspect saved URLs and prompt size.
+- [x] Check that an update with multiple sites can reach the first group while the oldest lead keeps its place. Check fingerprint alignment.
+- [x] Simulate a source or identity collision alongside a valid draft. Check that the ambiguous item and its evidence remain, unchanged retries cool down and eligible siblings save once.
+- [x] Rehearse the patch against the production revision after the service changes to the primary API key. Record live outcomes separately from isolated tests.
+
+- [x] Replay a previously full queue offline. Verify grouped leads retain all
+  unique links and each model request remains bounded.
+- [x] Verify a saturated catch-up interval shrinks on retry without moving the checkpoint. Cover repeated caps, provider failure, successful resumption and unrelated runs.
+- [x] Verify budget splitting, retained work and a successful group alongside a stalled group.
+- [x] Simulate a provider credit block and recovery. Check safe reporting, retry behavior, saved leads, the schedule and subscriber gates.
+- [x] Run isolated backend, frontend and database checks. Record any live checks separately.
+
+On the original baseline b6711c9 with the recovery patch, 471 backend tests
+and 23 subtests passed with SQLite, disposable PostgreSQL 17 and the opt-in
+workbook. An integration rehearsal against 3d92a6e passed 487 backend tests,
+23 subtests, 60 frontend tests, a production build and four hosting checks.
+Local Docker was unavailable. A failed verification with 60 saved and three
+new leads retained all 63 through restart. Discovery prompts included 60.
+Nine collision tests covered retry behavior and deliberate duplicate suppression.
+
+The live configuration change restarted the service on 3d92a6e. The primary
+credential passed a small model request and the service reported a connected
+database. In the first scheduled run after the switch, both searches on the
+unpatched service completed (five and one lead mentions). Verification of five
+leads timed out. No draft was added or refreshed and the full queue was unchanged.
+An isolated replay on the patch used six synthetic additions and a forced
+verification failure. All previous links and all six new links survived.
+This tests retention only. Live discovery accuracy on the patch is unverified.
+
+An isolated in-memory replay used the previous checkpoint and recent run
+history. A simulated account block stopped after one submission and preserved
+all 30 deferred entries. After simulated recovery, grouping reduced 30 entries
+to 21 with all 77 distinct citations retained. The next interval advanced only
+after both discovery passes completed. The five selected leads received groups
+of two, two and one. The combined allowance was 10 + 10 + 16 + 16 + 8 actions.
+No production deliveries or new web search requests were part of the replay.
+
+- [ ] Verify a live search after API access is restored. Check the actual
+  reporting period, citations, independently supported candidates, queued
+  deliveries and cost before making claims about live coverage.
+
 ## Current local accuracy validation
 
 - [x] Default new monitor configurations to 60 actions and verify saved budgets survive upgrades.

@@ -85,10 +85,12 @@ research stages. This guides searches toward new articles and missing origins wi
 blacklisting publishers. The provider's built-in search tool still controls individual
 opens, so this is not a hard no-revisit guarantee or content-change detector. Observed
 repeat opens are counted, and journal entries never establish fresh corroboration.
-Candidate limits are shared across passes before verification. Deferred grounded leads
-are carried in a bounded run backlog. Verification batches also reserve capacity for
-a search and two opened sources per report; with the default allowance this selects
-up to five reports per batch (six maximum at higher candidate/action allowances).
+Each pass has its own proposal limit. The worker combines the results, groups
+matching reports and keeps their unique source links in the saved queue. It
+bounds the links included in each prompt independently of the stored evidence.
+Verification reserves capacity for one search and two page opens per report.
+The default allowance selects up to five reports per run, split into groups of
+at most two. The maximum is six reports at higher candidate limits.
 Selected leads omitted from a valid response stay in
 the backlog. Larger batches receive a proportionate output allowance, capped at 18,000
 tokens. Recent unresolved drafts are rechecked after a
@@ -178,13 +180,53 @@ test chat, at most once per minute. It neither runs AI nor creates an incident. 
 checks mock both external providers and also exercise PostgreSQL and the production
 container; see [CI](ci.md).
 
+## When search stops
+
+The schedule can be enabled while requests are failing. Inspect the latest run
+in **AI discovery**, the last successful search period and deferred leads.
+An empty result and a failed search mean different things.
+
+- If the account runs out of credits or reaches a spending limit, check billing
+  for the configured API project. The worker stops submitting new work in that
+  run. It keeps existing leads for retry. The next scheduled run checks access
+  again. The worker never switches to a different billing account.
+- If an individual verification group stalls, other groups can still save their
+  results. A partial result is visible in the dashboard. The independent-source
+  rules still apply to every notification.
+- If a pass reaches its proposal limit, the next automatic search can cover a
+  smaller interval from the same checkpoint. This avoids skipping the rest of a
+  busy day. The normal window resumes after both passes complete without gaps.
+
+The worker records only locally defined provider messages. See the OpenAI
+[API error reference](https://developers.openai.com/api/docs/guides/error-codes)
+for the distinction between rate limits, credits and spending limits.
+
 ## Usage and verification
 
-Each run uses at most three Responses API requests. One third of the web-tool allowance
-is split between primary and complementary discovery, and the remainder goes to
-verification (default 5 + 5 + 20). With fewer than six allowed tool calls the second pass
-is budget-skipped and the run is visibly partial. Empty first-pass results still trigger
-the second pass. Output limits are 4,500 tokens per discovery and 9,000–18,000 for verification.
+Each run can start up to five Responses jobs. One third of its web-tool allowance
+goes to primary and complementary discovery, and the rest to verification (default
+10 + 10 + 40). With fewer than six allowed tool calls the second pass is budget-skipped
+and the run is visibly partial. Empty first-pass results still trigger the second
+pass. Output limits are 4,500 tokens per discovery and 9,000–18,000 across all
+verification groups. A single completed group can use unused actions for a focused
+location lookup. When multiple groups are active, verifying their incident evidence
+takes priority over a separate map lookup.
+Verification groups contain at most two leads. The worker starts them in the background,
+checks their status, and saves validated drafts and usage as each group completes.
+OpenAI [background mode](https://developers.openai.com/api/docs/guides/background)
+temporarily retains data for retrieval even with `store: false`. Polling uses
+the accepted job ID. Separate groups can use more input tokens even though
+they share a single web action allowance.
+It waits up to eight minutes, bounded by the run lease. A stalled group remains
+eligible for a later run while other completed groups keep their results. Unattempted
+leads move ahead of retrying leads. Only the first 60 queued leads appear in a
+discovery prompt. The saved queue retains the rest for verification. The oldest
+eligible lead keeps its place. When two slots are available, an update with links
+from several sites gets an early check. That priority has no bearing on whether
+the sources are independent. If the worker cannot safely match a verified report,
+it keeps the evidence for review and defers the lead under the usual cooldown.
+The next run can retry unfinished leads after a worker restart. It starts a new
+provider request for that work. The monitor records partial provider usage when returned.
 Run history stores provider-reported input/output tokens, observed web-tool calls,
 billable search counts, stage-level usage and rate snapshots, candidate counts,
 timestamps and sanitized errors. Billable search counts prefer provider
