@@ -1,5 +1,7 @@
 # Automated checks
 
+See the [testing report](testing.md) for measured results by search allowance and the [release audit](release-audit.md) for the corresponding GitHub and Railway revisions.
+
 The `MCAD CI` workflow runs on every push, pull request and manual dispatch. Its
 four stable job names are `backend`, `postgres`, `frontend` and `container`.
 GitHub displays each result in the pull request's Checks tab and the repository's
@@ -50,3 +52,20 @@ synthetic data for ordinary importer and field-roundtrip checks.
 The workflow reports failures; repository administrators can additionally make
 these four checks required in a branch ruleset. CI itself neither runs AI
 research nor deploys the application.
+
+## Reproduce the release check
+
+For a release comparison, record the full commit ID and export that revision into a new directory. Running the suite in an existing checkout can accidentally include uncommitted changes. Install the dependencies from that export and select only a disposable database for the optional PostgreSQL checks.
+
+```sh
+git fetch origin main
+git rev-parse origin/main
+git archive --format=tar --output=mcad-main.tar origin/main
+mkdir mcad-main-check
+tar -xf mcad-main.tar -C mcad-main-check
+cd mcad-main-check
+```
+
+Run the checks above inside the export. For the image smoke test, follow the [container job](../.github/workflows/ci.yml) with the local Docker daemon running. It builds the root image, starts an empty SQLite archive on loopback with external workers disabled, checks health, HTML and HTTP 401 on a protected endpoint, and removes the test container. Record local and hosted results separately.
+
+The release record should include the commit, test environment, passed and skipped checks, provider mode and any unverified paths. For discovery evaluations, also retain the UTC interval, model IDs, prompt version, action and candidate limits, actual queries, observed actions, billed searches, token usage, late or missed leads and reviewer decisions. Keep raw research traces and credentials private.

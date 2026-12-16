@@ -1,7 +1,9 @@
 # Manual control versus local worker
 
-User-requested validation, 23 November 2026. Main remains frozen and the feature PR
-stays in draft. Collect today's control sample independently before running the worker.
+This log covers the local tests from 23 November to 1 December 2026. See the
+[plain-language results](../../testing.md) for the comparison across search limits.
+
+## 23 November 2026, comparison method
 
 1. Define the reporting day in Europe/Amsterdam: 22 November 23:00 UTC through
    23 November 16:43:20 UTC, a fixed partial-day cutoff. Separate new incidents,
@@ -23,7 +25,7 @@ stays in draft. Collect today's control sample independently before running the 
    evidence of general recall. Do not merge or deploy based on this experiment.
 
 The manual sample is an independently searched reference set, not a complete catalogue
-of everything that happened worldwide today. Private artifacts stay under ignored data/.
+of everything that happened worldwide that day. Private artifacts stay under ignored data/.
 
 ## 25 November 2026, local comparison
 

@@ -1,131 +1,167 @@
-# MCAD: карта, база данных и Telegram
+# Hosting MCAD on Railway
 
-Приложение размещается в проекте **MCAD** на Railway. Один сервис `mcad-web` обслуживает React, API, очередь новостей и Telegram; отдельный PostgreSQL хранит данные. БД подключена к приложению по приватной сети. Публичный TCP-доступ к PostgreSQL не нужен.
+The `mcad-web` service serves the React site, FastAPI endpoints and background
+workers. A separate PostgreSQL service stores incidents, reviews, credentials,
+run history and delivery state. The application connects over Railway's private
+network. PostgreSQL can stay private.
 
-- Карта: `https://mcad-web-production.up.railway.app/`
-- Управление: `https://mcad-web-production.up.railway.app/admin`
-- Проверка состояния: `https://mcad-web-production.up.railway.app/api/health`
-- Проект Railway: `https://railway.com/project/96a0bb80-be8f-40a2-86f0-d9221c596247`
+- [Public map](https://mcad-web-production.up.railway.app/)
+- [Administration](https://mcad-web-production.up.railway.app/admin)
+- [Readiness and aggregate counts](https://mcad-web-production.up.railway.app/api/health)
+- [Railway dashboard](https://railway.com/dashboard)
 
-Основная ветка развёртывания — `main` репозитория `MichelleCovali/mcad-bot`.
-Интеграция карты, проверки кандидатов и AI-уведомлений проходит через PR и CI;
-остальные экспериментальные ветки не участвуют в рабочей сборке.
-4 ноября 2026 года сервис восстановлен из feature-ветки:
-старый `main` запускал только `bot.py`, не открывал HTTP-порт и давал 502 на
-адресе карты. Теперь используется корневой `Dockerfile`, сервер слушает порт
-8080, а проверка готовности обращается к `/api/health` с таймаутом 120 секунд.
-Существующая PostgreSQL-база сохранена; перед обновлением создана резервная копия.
+## Deployment from main
 
-Ветка закреплена в конфигурации источника, но автодеплой по push пока недоступен:
-Railway сообщает, что ни у одного связанного участника проекта нет GitHub-доступа
-к этому репозиторию. Для автоматических обновлений участнику с правами contributor
-нужно связать свой GitHub-аккаунт с Railway и включить автодеплой этой ветки.
-До этого обновления можно разворачивать вручную из сохранённого источника:
+Production should follow `main` in [MichelleCovali/mcad-bot](https://github.com/MichelleCovali/mcad-bot).
+The [CI workflow](../.github/workflows/ci.yml) tests pushes and pull requests.
+Railway owns the deployment trigger. The [Dockerfile](../Dockerfile) builds the
+frontend, runs migrations and starts one Uvicorn process. The default port is
+8080. [railway.toml](../railway.toml) sets one replica and gives `/api/health`
+120 seconds to pass.
+
+### Diagnose a missing deployment
+
+1. Read the expected SHA with `git ls-remote origin refs/heads/main`. Check the
+   [GitHub Actions run](https://github.com/MichelleCovali/mcad-bot/actions) for
+   that SHA, including the container job.
+2. Open **production → mcad-web → Deployments** on Railway. Compare the active
+   deployment's source SHA with GitHub. A healthy API can serve an older build.
+   Review **Details** for staged changes to the repository and branch before
+   applying a configuration. See the [release audit](release-audit.md) for
+   an example of a healthy site running an older build.
+3. If there is no deployment for that SHA, inspect the service's **Settings →
+   Source**. Confirm the repository, the `main` branch and automatic deployment
+   on push. A branch name alone does not establish that a trigger exists.
+   Check the GitHub connection of a Railway project member with repository
+   access and confirm that the Railway GitHub App can read this repository.
+   Restore access if needed, select `main`, enable automatic deployments and
+   review the staged changes. Check for path filters and any requirement to
+   wait for CI. [Railway's autodeploy requirements](https://docs.railway.com/deployments/github-autodeploys)
+4. If a deployment exists but failed, inspect the build and startup logs for
+   that deployment. Check the root Dockerfile, database connection, migrations,
+   listener on `$PORT` and health check. A legacy `python bot.py` start override
+   bypasses the web server. This caused a 502 during the November 2026 transition.
+5. Confirm that the expected SHA becomes active, the health endpoint reports
+   `status: ok` and `database: connected`, and both the map and `/admin` load.
+   Verify automatic deployment on the next approved push to `main` by checking
+   that Railway creates a deployment for its SHA without manual intervention.
+
+### Deploy the configured source manually
+
+For a release that has passed review and CI, an operator can request the
+latest commit from the configured source. Verify the source and environment
+first. Back up PostgreSQL before a schema change or a large data update.
+Use the project, service and environment IDs from your own Railway dashboard.
 
 ```sh
-railway service redeploy --project 96a0bb80-be8f-40a2-86f0-d9221c596247 --service 651f4dd4-6fb2-418e-a14e-29753c31c472 --environment production --from-source --yes
+railway service redeploy \
+  --project "<project-id>" \
+  --service "<service-id>" \
+  --environment "<environment-id>" --from-source
 ```
 
-Обычный restart/redeploy без `--from-source` повторно запускает прежнюю сборку.
-`ENABLE_AI_SEARCH=false` сохраняется в Railway; обновление сайта не включает AI.
+A plain redeploy reuses the existing build. A manual deployment leaves the
+push trigger to be verified separately. Check the resulting SHA and readiness
+as described above. The database volume persists across application releases.
+Keep backups and the original import files so the data can be restored.
 
-При первичном развёртывании 22 октября 2026 года импортированы 440 записей:
-426 с исходными координатами и 14 без точки. Повторная загрузка того же файла
-создала 0 записей и 0 событий уведомлений. Поля и ссылки сохранены; исходный
-Excel не изменён. Живой Telegram включается после добавления действующего
-`TELEGRAM_BOT_TOKEN`; без него сервер не обращается к Telegram.
+## Server settings
 
-## Как поступают новые данные
-
-1. Исторический Excel импортируется через защищённую страницу управления. Все исходные поля, ссылки и происхождение сохраняются. Повтор того же файла не создаёт новые записи. Исторический импорт не запускает рассылку.
-2. RSS-проверка каждые 15 минут помещает подходящие новости в очередь кандидатов. Совпадение ключевых слов не считается подтверждением инцидента.
-3. Администратор проверяет новость, указывает сведения о событии и местоположении и публикует запись. Можно также добавить новый инцидент вручную.
-4. Запись и событие для уведомлений сохраняются в одной транзакции. Карта обновляет данные каждые 45 секунд и при возвращении на вкладку.
-5. Сервер отправляет уведомления подписанным чатам. По умолчанию сообщение содержит только ссылку на источник, как в старом боте; при отсутствии источника используется ссылка на карточку. Изменение существующей опубликованной записи повторную рассылку не создаёт.
-
-Новый AI-кандидат после успешной сверки источников также создаёт уведомление
-для существующих подписчиков. Сомнительные и возможные повторные инциденты
-остаются только в очереди сайта. Публикация уже отправленного кандидата не
-дублирует сообщение тому же получателю. Доставка хранится в БД и повторяется
-после временных ошибок; отклонённые и уже рассмотренные кандидаты снимаются
-с очереди уведомлений. Исторические импорты и RSS остаются без рассылки.
-
-Администратор также может отклонить кандидата с причиной и пояснением. Решение
-остаётся в истории; отклонённая запись не может быть опубликована через старую
-открытую карточку. Формы редактирования используют поля исходного MCAD.xlsx.
-
-## AI-поиск: подготовлен, выключен
-
-Настройки поиска доступны только администратору. Расписание 3, 4 или 6 запусков
-в день можно сохранить заранее. Для текущего этапа задайте в Railway
-`ENABLE_AI_SEARCH=false` и оставьте монитор на паузе. Наличие `OPENAI_API_KEY`
-не запускает поиск. Настройки и историю можно открывать без запросов к OpenAI.
-
-Когда запуск будет разрешён отдельно, потребуются одновременно серверный флаг
-`ENABLE_AI_SEARCH=true`, сохранённое включение монитора и API-ключ. Автоматическое
-расписание дополнительно требует `ENABLE_BACKGROUND_WORKERS=true`. Ни импорт
-Excel, ни сбор RSS не включают AI. Результат поиска всегда попадает в очередь
-ручной проверки без автоматической публикации; новые кандидаты с подтверждающими
-источниками уведомляют подписчиков. Подробности, ограничения проверки
-источников и учёт запросов: [ai-monitor.md](ai-monitor.md).
-
-## Управление и секреты
-
-Админка `/admin` использует личные аккаунты, роли и одноразовые приглашения. Первый аккаунт создаётся из CLI после применения миграций. Отдельный HTTPS-адрес можно назначить тому же сервису. См. [инструкцию по запуску рабочей панели](operations.md).
-
-Основные переменные сервера:
-
-| Переменная | Назначение |
+| Variable | Purpose |
 | --- | --- |
-| `DATABASE_URL` | Приватная ссылка на PostgreSQL: `${{Postgres.DATABASE_URL}}` |
-| `ADMIN_API_TOKEN` | Необязательный серверный ключ для доверенных скриптов, не нужен для входа на сайт |
-| `PUBLIC_BASE_URL` | Публичный адрес карты для ссылок Telegram |
-| `TELEGRAM_BOT_TOKEN` | Действующий токен вашего бота |
-| `TELEGRAM_CHAT_ID` | Необязательный заранее согласованный чат для уведомлений |
-| `ENABLE_BACKGROUND_WORKERS` | `true` в размещённом сервисе |
-| `ENABLE_FEED_POLLING` | `true` для автоматической очереди новостей |
-| `ENABLE_TELEGRAM_POLLING` | `true` для команд Telegram |
-| `ENABLE_AI_FEEDBACK` | `false` по умолчанию; независимый флаг ручных AI-предложений и оценки промптов |
+| `DATABASE_URL` | Required on Railway. Reference the private database URL, for example `${{Postgres.DATABASE_URL}}` when the service is named `Postgres`. |
+| `PUBLIC_BASE_URL` | Public HTTPS origin for Telegram links. |
+| `ADMIN_API_TOKEN` | Optional bearer token for trusted maintenance scripts. Site users sign in with individual accounts. |
+| `ENABLE_BACKGROUND_WORKERS` | Starts the configured worker loops. Set to `false` for isolated local work. |
+| `ENABLE_FEED_POLLING` | Polls RSS feeds when workers run. |
+| `TELEGRAM_BOT_TOKEN` | Enables access to the chosen bot. |
+| `TELEGRAM_CHAT_ID` | Optional initial subscriber and destination of the explicit connection test. |
+| `ENABLE_TELEGRAM_POLLING` | Enables bot commands and review callbacks. Outgoing delivery runs independently when workers have a bot token. |
+| `TELEGRAM_REVIEW_CHAT_ID`, `TELEGRAM_REVIEWER_IDS` | Internal review chat and comma-separated Telegram user IDs permitted to moderate there. |
+| `ENABLE_AI_SEARCH`, `OPENAI_API_KEY` | Server switch and project key for paid discovery. The saved monitor setting also controls activation. |
+| `ENABLE_AI_FEEDBACK` | Independent switch for paid prompt drafting and evaluation. Defaults to `false`. |
 
-Токены и выгрузки не нужно добавлять в Git. Рабочая папка `/data/`, локальные `.env`, Excel и зависимости исключены из коммитов. Исходный Excel не включается в образ или публичные файлы сайта. При импорте он обрабатывается во временной папке сервера и удаляется после обработки; поля и метаданные происхождения сохраняются в БД.
+Configure credentials as server variables. Keep them out of Git and public
+`VITE_` variables. Railway startup requires `DATABASE_URL`. Check the
+[backend reference](../mcad/README.md) for defaults, API routes and migration
+behavior. See [operations](operations.md) for initial sign-in, invitations and
+an optional administrator hostname.
 
-## Подключение Telegram
+## How reports reach the map and Telegram
 
-Добавьте `TELEGRAM_BOT_TOKEN` в переменные `mcad-web` и перезапустите/разверните сервис. В личном чате с ботом отправьте `/subscribe`. Доступны `/unsubscribe`, `/latest`, `/map` и `/help`. Если задан `TELEGRAM_CHAT_ID`, он регистрируется как получатель; явная отписка сохраняется после перезапуска.
+1. An administrator can [import a historical workbook](data-import.md).
+   Accepted records become public without Telegram alerts. Repeating the same
+   file reuses its import batch.
+2. The RSS worker checks for new articles every 15 minutes. A keyword match
+   opens a review candidate. The first successful feed check establishes the
+   baseline. A failed check can be retried.
+3. Optional AI discovery searches the open web and submits proposed reports
+   for human review. Saving a paused schedule or opening the dashboard costs
+   no API calls. Manual runs require an API key, the server switch and the saved
+   monitor setting. Scheduled runs also require workers. Administrators can
+   choose 3, 4 or 6 runs per UTC day. See the [AI monitor guide](ai-monitor.md).
+4. Reviewers assess the evidence, publish a new incident, update a related
+   incident or reject the report with a reason and explanation. Administrators
+   can create records directly. The public site refreshes every 45 seconds and
+   when a user returns to the tab.
+5. Publication and its notification event commit in one transaction. Edits to
+   published incidents do not trigger another publication alert. See
+   [Telegram delivery and review](operations.md#telegram-delivery-and-review)
+   for the routing of pending AI drafts.
 
-Один и тот же токен не должен одновременно использоваться старым отдельным `commands.py` и новым размещённым сервисом. Старый `bot.py` рассылает RSS-ссылки по прежней логике и обходит проверку кандидатов; после перехода используйте размещённый сервис.
+## Connect Telegram
 
-`TELEGRAM_MESSAGE_FORMAT=link` сохраняет привычный формат сообщения со ссылкой.
-Расширенный текст с названием, годом и страной доступен только при явном выборе
-`TELEGRAM_MESSAGE_FORMAT=rich`. Для текущего перехода оставьте `link`.
+Set `TELEGRAM_BOT_TOKEN` on `mcad-web`, enable workers and command polling, and
+apply the deployment. Stop legacy listeners for that token first. The standalone
+`commands.py` process competes for bot updates, and `bot.py` follows a separate
+RSS distribution workflow outside the review queue.
 
-Уведомления имеют устойчивую очередь, отдельный статус по получателю и повтор после временной ошибки/ограничения Telegram. Telegram не предоставляет ключ идемпотентности для отправки сообщения: при аварии между фактической доставкой и фиксацией ответа редкий повтор всё ещё возможен. Исторические импорты уведомлений не создают вообще.
+In a private bot conversation, use `/subscribe` to opt in and `/unsubscribe` to
+stop delivery. The bot also supports `/latest`, `/map`, `/start` and `/help`.
+Setting `TELEGRAM_CHAT_ID` seeds a recipient at startup. An explicit unsubscribe
+survives a restart. The default `TELEGRAM_MESSAGE_FORMAT=link` sends a source
+link or a link to the published record when available. Choose `rich` for a title
+and additional context.
 
-## Локальная разработка
+Delivery is tracked per recipient. Workers retry temporary errors and respect
+rate limits. A crash after Telegram accepts a send but before the database
+records success can cause a repeat delivery.
+
+## Local development
+
+Use Python 3.12 and Node.js 22 to match the production image. In a fresh
+checkout, run these commands from the repository root in a shell with no
+production credentials or inherited deployment variables.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-cp .env.example .env
-# Задайте свой ADMIN_API_TOKEN в .env, если нужно локальное управление.
+test -f .env || cp .env.example .env
+```
+
+Inspect the effective environment before running migrations. Use a fresh
+local SQLite database such as `sqlite:///./data/mcad-local.sqlite3`. Leave
+OpenAI and Telegram credentials blank. Set `ENABLE_BACKGROUND_WORKERS`,
+`ENABLE_FEED_POLLING`, `ENABLE_TELEGRAM_POLLING`, `ENABLE_AI_SEARCH` and
+`ENABLE_AI_FEEDBACK` to `false`. Exported variables take precedence over
+`.env`. Use a separate database for each branch with a different migration
+history.
+
+```sh
 .venv/bin/python -m mcad migrate
+.venv/bin/python -m mcad create-admin --email admin@example.com
 .venv/bin/python -m uvicorn mcad.api:app --host 127.0.0.1 --port 8090
 ```
 
-В другой вкладке терминала:
+Create the administrator once per database. In a second terminal, start Vite.
 
 ```sh
 cd frontend
 npm ci
-npm run dev
+npm run dev -- --host 127.0.0.1
 ```
 
-Vite перенаправляет `/api` на локальный порт 8090. По умолчанию локальные фоновые процессы отключены в `.env.example`, чтобы разработка не отправляла сообщения.
-
-Для CLI-импорта используйте инструкцию в [data-import.md](data-import.md). Для PostgreSQL передайте `DATABASE_URL` через защищённое окружение, а не аргумент командной строки. Схема обновляется командой `python -m mcad migrate`; применённые миграции не редактируйте.
-
-## Развёртывание и данные
-
-`Dockerfile` собирает фронтенд и запускает один процесс Uvicorn с серверными работниками. `railway.toml` задаёт проверку `/api/health`. При переходе на PostgreSQL без `DATABASE_URL` размещённый сервис останавливается, а не создаёт временную SQLite-базу.
-
-Постоянный том PostgreSQL сохраняет записи при обновлениях приложения. Наличие тома не заменяет резервные копии: перед изменениями схемы или большим обновлением данных создавайте backup в Railway и сохраняйте исходные файлы импорта. Приложение не удаляет исторические записи при повторном импорте.
+Open the URL Vite prints and append `/admin` to sign in. The development proxy
+forwards `/api` to port 8090 and preserves the browser host for same-origin
+login checks. See [automated checks](ci.md) for isolated tests and the
+[testing report](testing.md) for measured results.

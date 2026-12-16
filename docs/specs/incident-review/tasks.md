@@ -29,7 +29,7 @@
    1. **Verified in part, IR-10.** Used keyboard activation and checked focus on the action heading and the return to search when changing targets. The accessibility tree exposed labelled controls. At 390 px the review panel had no horizontal overflow and the queue was separately reachable.
    2. **Keyboard and accessibility tree verified, IR-10.** Activated all three decisions via keyboard in the fixture. Confirmed the update error received focus, save results were exposed as status updates, and focus returned to a meaningful control after refresh recovery.
    3. **Verified.** 95 backend tests passed, including five disposable PostgreSQL checks. Four opt-in private-workbook tests were skipped. 39 frontend tests, the production frontend build, and four Sites checks passed. The bundled frontend and API ran locally with fixture data and external workers disabled. The frontend suite, build, and Sites checks passed again after the focus fix.
-   4. [ ] **Blocked, production container smoke test.** Docker could not connect to the configured OrbStack socket at `unix:///Users/mihaelacovali/.orbstack/run/docker.sock`. The default context at `unix:///var/run/docker.sock` also had no reachable daemon. Run the [local container commands](#local-production-container-smoke-test) once a daemon is reachable. The private workbook tests remain opt-in.
+   4. [ ] **Blocked, production container smoke test.** Docker could not connect to the configured OrbStack socket. The default context at `unix:///var/run/docker.sock` also had no reachable daemon. Run the [local container commands](#local-production-container-smoke-test) once a daemon is reachable. The private workbook tests remain opt-in.
 
 ## Original branch goals
 

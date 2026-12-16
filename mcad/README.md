@@ -1,154 +1,180 @@
 # Hosted MCAD service
 
-The service combines the read-only public incident API, administrator writes,
-the built frontend, an RSS review queue and durable Telegram delivery workers.
-It does not run the legacy `bot.py` or `commands.py` loops.
+The FastAPI application serves the public incident explorer, the private review
+workspace and the API. Background workers handle RSS, Telegram and optional AI
+tasks. The root Docker image starts `mcad.api:app`. The legacy `bot.py` and
+`commands.py` loops run separately if an operator starts them.
+
+This reference follows the repository's `main` branch. See the [release audit](../docs/release-audit.md)
+for the deployed revision and the [hosting guide](../docs/hosting.md) for
+Railway and local setup.
 
 ## Configuration
 
-| Variable | Purpose |
+| Variable | Purpose and default |
 | --- | --- |
-| `DATABASE_URL` | PostgreSQL connection URL in production. Required on Railway; local default is `sqlite:///./data/mcad.sqlite3`. |
-| `ADMIN_API_TOKEN` | Optional bearer credential for trusted maintenance scripts. Browser accounts use individual sessions. |
-| `PUBLIC_BASE_URL` | Public HTTPS site URL used in `/map` and notification deep links. |
-| `TELEGRAM_BOT_TOKEN` | Optional existing bot token. When absent, no Telegram network requests run. |
-| `TELEGRAM_CHAT_ID` | Optional explicitly configured initial recipient. Startup never reverses an existing unsubscribe. |
-| `TELEGRAM_MESSAGE_FORMAT` | Defaults to `link`, preserving the old bot's URL-only alerts. `rich` explicitly opts into title/context/map text; command replies are unchanged. |
-| `ENABLE_BACKGROUND_WORKERS` | Defaults to `true`. Set `false` for isolated local/API testing. |
-| `ENABLE_FEED_POLLING` | Defaults to `true`; fetches candidates every 15 minutes while workers are enabled. |
-| `ENABLE_TELEGRAM_POLLING` | Defaults to `true`; requires a token and enabled workers. |
-| `CORS_ORIGINS` | Optional comma-separated allowed frontend origins. Omit for same-origin hosting. |
-| `ENABLE_AI_SEARCH` | Defaults to `false`. Server kill switch for paid AI discovery and verification; adding a key never enables it. |
-| `OPENAI_API_KEY` | Server-side OpenAI project key. Never included in browser configuration or status responses. |
-| `AI_DISCOVERY_MODEL` / `AI_VERIFICATION_MODEL` | Discovery and verification model IDs; default Luna and Sol. See [AI monitor](../docs/ai-monitor.md). |
+| `DATABASE_URL` | Required on Railway. The local default is `sqlite:///./data/mcad.sqlite3`. PostgreSQL connections use psycopg. |
+| `ADMIN_API_TOKEN` | Optional bearer credential for maintenance scripts. Site users sign in with individual accounts. |
+| `PUBLIC_BASE_URL` | Public HTTPS origin for `/map` and notification links. |
+| `TELEGRAM_BOT_TOKEN` | Credentials for the chosen bot. Without a token, the service makes no Telegram requests. |
+| `TELEGRAM_CHAT_ID` | Optional initial subscriber and test notification recipient. Startup respects an existing unsubscribe. |
+| `TELEGRAM_MESSAGE_FORMAT` | Defaults to `link`. Set `rich` to include incident context. |
+| `TELEGRAM_REVIEW_CHAT_ID`, `TELEGRAM_REVIEWER_IDS` | Numeric internal chat ID and comma-separated Telegram user IDs for editorial actions. |
+| `ENABLE_TELEGRAM_CLASSIFICATION_ACTIONS` | Defaults to `false`. Enables [classification corrections](../docs/telegram-classification-integration.md) in the review chat. |
+| `ENABLE_BACKGROUND_WORKERS` | Defaults to `true`. Starts configured worker loops. |
+| `ENABLE_FEED_POLLING` | Defaults to `true`. Checks RSS every 15 minutes while workers are enabled. |
+| `ENABLE_TELEGRAM_POLLING` | Defaults to `true`. Commands and callbacks require a bot token and workers. |
+| `CORS_ORIGINS` | Optional comma-separated frontend origins. Omit for same-origin hosting. |
+| `ENABLE_AI_SEARCH` | Defaults to `false`. Both this switch and the saved monitor setting must be on for research. |
+| `ENABLE_AI_FEEDBACK` | Defaults to `false`. Controls paid prompt drafting and evaluation independently of search. |
+| `OPENAI_API_KEY` | Server-side project key for enabled AI features. |
+| `AI_DISCOVERY_MODEL`, `AI_VERIFICATION_MODEL` | Default model IDs are `gpt-6-luna` and `gpt-6.1-sol`. See [AI monitoring](../docs/ai-monitor.md). |
 
-Keep these server secrets outside frontend `VITE_` variables. No health response
-or worker error log includes tokens, chat identifiers or database URLs.
-Stop old Telegram command listeners before enabling hosted polling; Telegram
-permits polling or a webhook, and competing readers of a shared bot interfere.
+The [example environment](../.env.example) explicitly disables workers and paid
+features for local use. Keep credentials outside public `VITE_` variables.
+Run one command listener per Telegram bot.
 
 ## Start and migrate
 
-Run the versioned migration command before starting the single app worker:
+Build the frontend with `npm ci` and `npm run build` in `frontend/`. The API
+serves `frontend/dist/client`. From the repository root, run the following
+with the intended database configured.
 
 ```sh
 python -m mcad migrate
-uvicorn mcad.api:app --host 0.0.0.0 --port "$PORT" --workers 1
+python -m uvicorn mcad.api:app --host 0.0.0.0 --port "${PORT:-8080}" --workers 1
 ```
 
-Migration 1 uses checked-in PostgreSQL/SQLite DDL snapshots. The
-`schema_versions` table records applied versions. PostgreSQL migrations hold a
-transaction advisory lock. Future schema changes must add a new migration and
-append it to `mcad.migrations.MIGRATIONS`; do not regenerate or edit deployed
-version 1 snapshots. Production migrations never infer alterations from model
-changes. Back up the database before future migrations. Downgrades are not
-implemented.
+The [Dockerfile](../Dockerfile) runs both steps at startup. Importing the API
+module leaves migrations to the caller. Migration 1 uses frozen PostgreSQL
+and SQLite DDL snapshots. The `schema_versions` table tracks applied versions.
+PostgreSQL serializes migration transactions with an advisory lock.
 
-The app serves `frontend/dist/client`; build the frontend before deployment.
-Migrations run explicitly, never as a side effect of importing the API module.
+Append new entries to [MIGRATIONS](migrations/__init__.py). Preserve applied
+versions and check for conflicting version numbers before combining branches.
+Back up the database before deploying schema changes. The migration runner
+supports upgrades only.
 
 ## API
 
-Public reads:
+### Public reads
 
-- `GET /api/health` returns connectivity, feature status and aggregate counts.
+- `GET /api/health` checks database connectivity, feature configuration and
+  aggregate counts. Compare the deployment SHA separately in Railway.
 - `GET /api/incidents` returns published records with camelCase fields and
-  `meta: {total, mapped, unmapped, lastUpdated}`. Unknown coordinates remain
-  null. No locations or dates are invented.
-- `GET /api/incidents/{id}` also returns all original `rawFields`, sources,
-  organisations, actors, locations and import provenance.
+  `meta` totals for all, mapped and unmapped records plus `lastUpdated`.
+  Unknown coordinates remain null.
+- `GET /api/incidents/{id}` returns a published incident with `reviewVersion`,
+  `rawFields`, sources, organisations, actors, locations and import provenance.
 
-Administration requires a signed-in account with the appropriate role, or the optional `Authorization: Bearer <ADMIN_API_TOKEN>` credential for trusted scripts. Browser writes carry `X-MCAD-Request: 1` and use the same origin. See [operations](../docs/operations.md) for the role and invite workflow.
+### Authentication and roles
 
-- `POST /api/incidents` creates a record. A matching source or identifier returns 409.
-- `PATCH /api/incidents/{id}` requires the opened record’s `reviewVersion`. An outdated version returns 409 with `stale_target`. Reload, compare and explicitly resubmit. An administrator can retrieve draft versions at `GET /api/admin/incidents/{id}`.
-- `GET /api/admin/candidates` lists pending review candidates; `status=all`,
-  `status=approved` or `status=rejected` can inspect previous reviews.
-- `POST /api/admin/candidates/{id}/approve` requires a human-verified title and
-  accepts corrected incident fields; it publishes once. Repeated approval is
-  idempotent.
-- `POST /api/admin/candidates/{id}/reject` stores a rejection reason and optional
-  notes. Only pending candidates can be approved or rejected; rejected candidates
-  cannot be published by a stale client.
-- `POST /api/admin/candidates/{id}/apply-update` applies a reviewed change to
-  one published incident. Send `incidentId`, its detail response's `reviewVersion`,
-  a `confirmation` containing those same two values, a `reason`, and `changes`
-  with selected `sources` and optional reviewed text fields. A stale target or
-  resolved report returns HTTP 409 with a machine-readable `code`. Successful
-  updates preserve evidence, record one revision, and queue no alert.
-- `GET /api/admin/incidents/{id}/revisions` returns editors, timestamps, reasons, changed
-  values, development text and added source URLs, newest revision first.
-- `GET /api/admin/catalogs` returns workbook source fields and imported catalogs.
-- `GET /api/admin/ai-monitor` returns paused status, saved settings and run history.
-- `PATCH /api/admin/ai-monitor` saves settings without running a search. Enabling
-  is rejected while the server kill switch is off.
-- `POST /api/admin/ai-monitor/runs` explicitly requests one run, subject to both
-  enable gates, quota and concurrency checks. It never publishes incidents.
-- `GET /api/admin/candidates/{id}` opens a linked report, including review history.
-- `GET /api/admin/telegram` returns configuration readiness and aggregate queue counts.
-- `POST /api/admin/telegram/test` sends a labelled connection test to the configured
-  test chat, at most once per minute. It performs no AI search or publication.
-- `POST /api/admin/import-workbook` accepts the raw XLSX body with
-  `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` or
-  `application/octet-stream`, at most 10 MiB. Authentication precedes reading
-  the body. The temporary file is deleted after processing. Imports are silent.
+Browser sessions use `/api/auth/login`, `/api/auth/session`,
+`/api/auth/accept-invite` and `/api/auth/logout`. Browser writes must come from
+the same origin and include `X-MCAD-Request: 1`. Trusted scripts can use the
+optional `Authorization: Bearer <ADMIN_API_TOKEN>` credential. Administrators
+manage membership and invitations under `/api/admin/team`. See the
+[operations guide](../docs/operations.md) for sign-in and roles.
 
-Writes accept camelCase or snake_case fields. Title is required on creation;
-latitude and longitude must be supplied together, both null or valid numbers.
-Source links accept HTTP(S), never script/data URLs or embedded credentials.
-The shared `upsert_incident(session, payload, external_id=None, notify=False,
-import_batch_id=None, source_row=None)` function does not commit. Importers own
-their transaction. `notify=False` suppresses publication events for historical
-records, including a later status change.
+### Reviewer and administrator actions
 
-External IDs identify source rows. Distinct external IDs remain separate even
-when they cite one article. Only requests without an external ID use normalized
-source URL fallback. Original reference numbers are indexed, not unique. Each
-imported source row retains batch, row number and raw fields separately.
+- `GET /api/admin/candidates` lists pending reports by default. Use
+  `status=all`, `status=approved` or `status=rejected` for other views.
+- `GET /api/admin/candidates/{id}` returns the report and its review state.
+- `GET /api/admin/catalogs` returns workbook field mappings and imported catalogues.
+- `POST /api/admin/candidates/{id}/relationship` records a `new_incident`
+  decision and a reason when a flagged report describes a separate event.
+  The candidate stays pending.
+- `POST /api/admin/candidates/{id}/approve` publishes a reviewed report with
+  the supplied corrections. Confirm at least two independent reporting
+  origins with `independentSourcesConfirmed: true`. Resolve possible duplicates
+  and updates first. A repeated approval cannot create a second incident.
+- `POST /api/admin/candidates/{id}/reject` requires a valid `reason` and
+  explanatory `notes` of 1–2,000 characters. Rejected reports cannot be
+  published by a stale client.
+- `POST /api/admin/candidates/{id}/apply-update` applies a reviewed change
+  to an existing published incident. Supply `incidentId`, `reviewVersion`, a
+  `confirmation` object repeating both values, a `reason` and a `changes`
+  object containing selected `sources` and any reviewed text fields. Changed
+  facts require two independent origins and `independentSourcesConfirmed: true`.
+  A source-only addition requires a new citation. A stale record or a resolved
+  report returns HTTP 409 with a machine-readable code. Successful updates
+  preserve previous sources and record a revision without another alert.
+
+### Administrator actions
+
+- `POST /api/incidents` creates an incident. A matching identifier or a matching
+  source when no identifier is supplied returns HTTP 409.
+- `GET /api/admin/incidents/{id}` returns the editable record and its
+  `reviewVersion`, including for draft records.
+- `PATCH /api/incidents/{id}` requires the `reviewVersion` returned when the
+  editor opened the record. A stale version returns HTTP 409 with
+  `stale_target`. Reload, compare and explicitly resubmit. Publication and
+  factual or citation edits to published records require confirmation of two
+  independent sources.
+- `GET /api/admin/incidents/{id}/revisions` lists recorded editors, timestamps,
+  reasons, changed values, developments and added URLs, newest first.
+- `GET /api/admin/ai-monitor` returns status, saved settings and recent runs.
+  `PATCH` saves settings without executing a search. Enabling requires the
+  server switch and project key.
+- `POST /api/admin/ai-monitor/runs` requests one run subject to activation,
+  quota and concurrency checks. Results require human review.
+- `/api/admin/learning` exposes feedback review, prompt drafts, evaluation
+  results, activation and rollback.
+- `GET /api/admin/telegram` returns configuration and aggregate delivery counts.
+- `POST /api/admin/telegram/test` sends a labelled connection test to
+  `TELEGRAM_CHAT_ID`, at most once per minute. It runs no AI search.
+- `POST /api/admin/import-workbook` accepts a raw XLSX body of up to 10 MiB
+  with `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` or
+  `application/octet-stream`. The server authenticates the request before
+  reading the body and deletes the temporary file after processing.
+  See [historical imports](../docs/data-import.md).
+
+### Record identity and validation
+
+Incident payload fields accept camelCase or snake_case. A new incident requires
+a title. Supply both coordinates as valid numbers or both as null. Source
+links must use HTTP or HTTPS and exclude embedded credentials.
+
+The caller owns the transaction around `upsert_incident`. External IDs identify
+source rows. Distinct external IDs can share an article URL. Only records
+without an external ID use the source URL for identity matching. Reference
+numbers are indexed and can repeat. Each imported row retains its batch, row
+number and raw fields. Historical imports use `notify=False`.
 
 ## Notifications and review
 
-RSS filtering creates candidates, never map incidents. The first poll marks a
-baseline; neither baseline nor subsequent feed collection sends notifications
-or automatically geocodes/approves a report.
+RSS collection creates pending candidates. The first successful feed check sets
+the baseline. Collection alone generates no map publication or alert.
 
-New AI candidates assessed as `supported` create a separate transactional review
-outbox for existing subscribers. Uncertain, contradicted, potentially duplicate
-and already-known reports stay silent. Review alerts preserve the URL-only
-default; rich alerts explicitly require human review. Retry and opt-out state
-survive restarts. When a candidate is published, recipients who already received
-its review alert are excluded from the publication alert. Other eligible
-subscribers still receive publication; obsolete pending review deliveries cancel.
-Delivery and approval lock the same candidate to coordinate this transition.
+On `main`, an enabled internal Telegram review chat receives new AI drafts
+with a source, including uncertain or potentially related reports. With that
+mode disabled, supported new reports can generate subscriber research alerts.
+Publication skips recipients who already received the candidate alert.
+Approval and candidate delivery lock the same database record. Obsolete pending
+deliveries are cancelled. See [routing and review](../docs/operations.md#telegram-delivery-and-review).
 
-Private `/subscribe` opts into future verified publication events;
-`/unsubscribe` stops delivery. `/start` and `/help` explain commands. `/latest`
-reads the newest published database record; `/map` opens the hosted map. The
-polling offset and processed update IDs survive restarts. A command replay does
-not repeat its effects or reply.
+Private `/subscribe` and `/unsubscribe` control future delivery. `/start` and
+`/help` explain the commands. `/latest` reads the newest published record
+and `/map` opens the explorer. The polling offset and processed update IDs
+survive restarts. A command reply can be lost if the process exits between
+committing the offset and sending the reply. The user can issue the command again.
 
-Publication and its outbox event commit atomically. Deliveries are unique per
-event/recipient and snapshot currently active subscribers; subscription never
-backfills historical events. Workers use DB leases plus atomic delivery claims
-to prevent parallel sending during overlapping deployments. HTTP 429 persists
-Telegram's `retry_after`; transient failures use backoff. A blocked bot deactivates
-that subscriber. Telegram replies and alerts use plain text without HTML parsing.
-
-Telegram does not provide a general send-message idempotency key: a crash after
-remote delivery and before recording success can produce a duplicate when an
-expired lease retries. This outbox therefore provides durable at-least-once
-delivery, not an impossible exactly-once guarantee. Command offsets commit
-before sending replies to avoid replay spam; a crash in that small interval can
-lose the command reply, and the user can issue the command again.
+Publication and its notification event commit atomically. Delivery rows are
+unique per event and recipient. Workers claim deliveries with leases, honor
+Telegram's `retry_after` on HTTP 429 and back off on temporary failures.
+Blocking the bot deactivates the subscriber. Replies and alerts use plain text.
+If the process exits between Telegram accepting the message and the database
+recording delivery, a retry can send a duplicate.
 
 ## Tests
 
 ```sh
-python -m pytest tests/test_backend.py tests/test_import_workbook.py
+python -m pip install -r requirements-dev.txt
+python -m pytest -q tests/test_backend.py tests/test_import_workbook.py
 ```
 
-Tests use temporary SQLite databases, synthetic notifications and injected feed
-data. They never call Telegram or start production pollers.
-
-Additional review and AI integration checks use mocked Responses API results;
-they do not consume API credits. See [AI monitor setup](../docs/ai-monitor.md).
+Tests use isolated databases, synthetic notifications and injected feed data.
+The [CI guide](../docs/ci.md) covers the full suite and opt-in checks. The
+[testing report](../docs/testing.md) summarizes test results and discovery
+experiments.
