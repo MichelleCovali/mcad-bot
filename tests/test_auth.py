@@ -186,6 +186,19 @@ def test_rate_limit_persists_and_password_reset_revokes_existing_sessions(accoun
         assert admin.post("/api/auth/login", json={"email": "admin@example.test", "password": "a-brand-new-fixture-password"}).status_code == 200
 
 
+def test_login_requires_origin_to_match_the_browser_host(accounts):
+    local_app, _ = accounts
+    app = create_app(Settings(enable_workers=False, admin_secure_cookie=False), local_app.state.engine)
+    credentials = {"email": "admin@example.test", "password": PASSWORD}
+    headers = {"X-MCAD-Request": "1", "Origin": "http://localhost:5173", "Sec-Fetch-Site": "same-origin"}
+    with TestClient(app, base_url="http://127.0.0.1:8090") as client:
+        assert client.post("/api/auth/login", headers=headers, json=credentials).status_code == 403
+    with TestClient(app, base_url="http://localhost:5173") as client:
+        result = client.post("/api/auth/login", headers=headers, json=credentials)
+        assert result.status_code == 200
+        assert "mcad-session=" in result.headers["set-cookie"]
+
+
 def test_railway_edge_preserves_https_origin_through_http_upstream(accounts):
     local_app, _ = accounts
     settings = Settings(enable_workers=False, admin_secure_cookie=True, admin_trust_railway_proxy=True)
