@@ -107,7 +107,7 @@ def test_accounting_and_lease_use_wall_clock_instead_of_benchmark_cutoff(monitor
         assert saved.started_at != END.replace(tzinfo=None)
         assert session.scalar(select(Candidate)).evidence["checkedAt"] == "2026-11-23T18:00:00Z"
         assert session.get(WorkerLease, "ai_monitor_run") is None
-    assert all(value == WALL_NOW + timedelta(minutes=15) for value in lease_expirations)
+    assert lease_expirations and all(value == WALL_NOW + timedelta(minutes=30) for value in lease_expirations)
 
 
 def test_precise_post_cutoff_discovery_is_not_sent_to_verification(monitor):

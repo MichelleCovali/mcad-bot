@@ -176,35 +176,83 @@ export function RunSearchCoverage({ coverage }) {
   </details>;
 }
 
+// One cancellable read at a time. Only an explicit click may submit a search.
+export function readMonitorProgress(client, request, update) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  async function read() {
+    let status;
+    try { status = await client.aiStatus({ signal }); }
+    catch (failure) {
+      if (!signal.aborted) {
+        const retry = (request.runId || request.recover) && ![401, 403].includes(failure.status);
+        update({ failure, next: retry ? { ...request, wait: true } : null });
+      }
+      return;
+    }
+    if (signal.aborted) return;
+    const runs = status.runs || [];
+    const tracked = request.runId && runs.find(run => run.id === request.runId);
+    const finished = tracked && tracked.status !== "running" ? tracked : null;
+    const active = runs.find(run => run.status === "running");
+    // Allow one stale snapshot, but a long-suspended tab can outlive run history.
+    const missing = Boolean(request.runId && !tracked);
+    const expired = missing && request.missing;
+    const runId = request.runId && !finished && !expired ? request.runId : active?.id;
+    update({ status, finished, expired, next: runId ? { runId, wait: true, missing: missing && !expired } : null });
+  }
+  const timer = setTimeout(read, request.wait ? 12000 : 0);
+  return () => { clearTimeout(timer); controller.abort(); };
+}
+
+export function SearchProgress({ run }) {
+  const coverage = run?.coverage;
+  const stage = coverage?.verification?.status === "running" ? "Verifying sources"
+    : coverage?.recentPass?.status === "running" ? "Checking recent reports"
+      : passNames[coverage?.passes?.find(pass => pass?.status === "running")?.name] || "Search in progress";
+  return <p className="status-callout is-neutral" role="status">{stage} · Progress updates every 12 seconds.
+    You can leave this page or pause the monitor below.</p>;
+}
+
 export function AIMonitorSettings({ client, onRunComplete }) {
   const [status, setStatus] = useState(null);
-  const [draft, setDraft] = useState(null);
+  const [edits, setDraft] = useState(null);
+  const draft = edits ?? (status && monitorSettingsDraft(status));
+  const [request, setRequest] = useState({});
+  const [readError, setReadError] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  function accept(result) {
-    setStatus(result);
-    setDraft(monitorSettingsDraft(result));
+  async function finish(result) {
+    if (!runIssue(result)) setMessage(result.candidatesCreated > 0
+      ? `Search run finished. ${result.candidatesCreated} drafts added for human review.`
+      : "Search run finished. No new drafts were added in this run. Check the recorded searches and remaining gaps below.");
+    else setMessage("");
+    try { await onRunComplete?.(); }
+    catch (failure) { setError(failure.message); }
   }
 
   useEffect(() => {
-    const controller = new AbortController();
-    client.aiStatus({ signal: controller.signal }).then((result) => {
-      if (!controller.signal.aborted) accept(result);
-    }).catch((failure) => {
-      if (!controller.signal.aborted) setError(failure.message);
+    if (busy || !request) return;
+    return readMonitorProgress(client, request, ({ status, finished, expired, failure, next }) => {
+      setRequest(next);
+      if (failure) {
+        setReadError(next ? "Could not refresh progress. MCAD will retry the status check automatically." : failure.message);
+        return;
+      }
+      setReadError(expired ? "The tracked search is no longer in recent history. Its outcome is unknown." : "");
+      if (request.recover && next?.runId) setError("");
+      setStatus(status);
+      if (finished) finish(finished);
     });
-    return () => controller.abort();
-  }, [client]);
+  }, [client, busy, request, onRunComplete]);
 
-  async function refresh() {
-    setBusy(true);
+  function refresh() {
     setError("");
+    setReadError("");
     setMessage("");
-    try { accept(await client.aiStatus()); }
-    catch (failure) { setError(failure.message); }
-    finally { setBusy(false); }
+    setRequest({ ...request, wait: false });
   }
 
   async function save(event) {
@@ -220,42 +268,46 @@ export function AIMonitorSettings({ client, onRunComplete }) {
         ...Object.fromEntries(entries.map((key) => [key, Number(draft.costRates[key])])),
       } : {};
       const result = await client.saveAISettings({ ...draft, costRates, dailyWarningUsd: Number(draft.dailyWarningUsd), enabled: status.serverEnabled && draft.enabled });
-      accept(result);
+      setStatus(result);
+      setDraft(null);
+      setRequest({ ...request, wait: false });
       setMessage(result.effectiveEnabled ? "Monitor settings saved. Scheduled AI searches are enabled." : "Monitor settings saved. AI search remains paused.");
     } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
 
   async function run() {
-    if (!status?.effectiveEnabled || busy) return;
+    if (!status?.effectiveEnabled || busy || request) return;
     setBusy(true);
+    setReadError("");
     setError("");
     setMessage("");
     try {
       const result = await client.runAI();
-      const issue = runIssue(result);
-      if (!issue) setMessage(result.candidatesCreated > 0
-        ? `Search run finished. ${result.candidatesCreated} drafts added for human review.`
-        : "Search run finished. No new drafts were added in this run. Check the recorded searches and remaining gaps below.");
-      try {
-        accept(await client.aiStatus());
-        await onRunComplete?.();
-      } catch (failure) {
-        setError(`${issue || "The search run finished."} The view could not refresh. ${failure.message}`);
+      if (result.status === "running") setRequest({ runId: result.id });
+      else {
+        finish(result);
+        setRequest({});
       }
-    } catch (failure) { setError(failure.message); }
+    } catch (failure) {
+      setError(failure.message);
+      // The server might already have accepted the run. Reconcile with GET only.
+      setRequest({ recover: true });
+    }
     finally { setBusy(false); }
   }
 
   return (
     <section className="ai-monitor-settings">
       {error && <p className="inline-error" role="alert">{error}</p>}
+      {readError && <p className="inline-error" role="alert">{readError}</p>}
       {message && <p className="success-message" role="status">{message}</p>}
-      <LatestRunNotice status={status} />
+      {request?.runId ? <SearchProgress run={status?.runs?.find(run => run.id === request.runId)} />
+        : <LatestRunNotice status={status} />}
       {!status ? (
         <div>
-          <p>{error ? "AI settings are unavailable. Report review remains available." : "Loading saved monitor settings…"}</p>
-          {error && <button className="secondary-action" type="button" onClick={refresh} disabled={busy}>Retry settings</button>}
+          <p>{readError ? "AI settings are unavailable. Report review remains available." : "Loading saved monitor settings…"}</p>
+          {readError && <button className="secondary-action" type="button" onClick={refresh} disabled={busy}>Retry settings</button>}
         </div>
       ) : (
         <>
@@ -309,7 +361,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
             </details>
             <div className="admin-actions">
               <button className="primary-action" type="submit" disabled={busy}>{busy ? "Saving…" : "Save monitor settings"}</button>
-              <button className="secondary-action" type="button" disabled={busy || !status.effectiveEnabled} onClick={run}>Run AI search now</button>
+              <button className="secondary-action" type="button" disabled={busy || Boolean(request) || !status.effectiveEnabled} onClick={run}>Run AI search now</button>
               <button className="secondary-action tertiary-action" type="button" disabled={busy} onClick={refresh}>Refresh status</button>
             </div>
           </form>

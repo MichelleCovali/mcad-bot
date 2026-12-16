@@ -384,7 +384,7 @@ function adminMethods(request) {
     aiStatus: ({ signal } = {}) => request("/admin/ai-monitor", { signal }),
     saveAISettings: (settings) =>
       request("/admin/ai-monitor", { method: "PATCH", body: settings }),
-    runAI: () => request("/admin/ai-monitor/runs", { method: "POST" }),
+    runAI: () => request("/admin/ai-monitor/runs?background=true", { method: "POST" }),
     create: (record) => request("/incidents", { method: "POST", body: record }),
     approve: (id, record) =>
       request(`/admin/candidates/${encodeURIComponent(id)}/approve`, {

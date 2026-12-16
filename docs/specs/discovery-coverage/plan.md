@@ -91,3 +91,18 @@ pending draft. Use the existing per-candidate uniqueness and subscription filter
 Require the checked independent pair for a promoted draft and keep editorial
 alerts separate. Release through the existing PR checks and verify production
 with one explicit, single-destination Telegram test.
+
+Reserve the existing manual run before responding with HTTP 202 to an explicit
+background request. Run that same reservation after the response. The UI
+polls the existing status endpoint, keyed by run ID, and never submits a retry
+on a lost connection. Keep the synchronous path and worker behavior compatible.
+Use enough output room for a two-report group and a single report regardless of
+the size of other groups. Make the source trail requirements explicit, report
+the specific cause of a truncated answer or unobserved citation and preserve
+the failed work for a later run. Check the real response metadata read-only.
+
+Allow up to twenty minutes for already accepted verification groups within a
+thirty-minute exclusive lease, retaining time for cancellation and persistence.
+Read the actual lease expiry to display interrupted runs after a restart. A
+successful replacement claim closes stale running rows transactionally. Refuse
+a delayed background task if its original lease has expired or changed owners.

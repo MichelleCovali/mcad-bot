@@ -203,7 +203,7 @@ continues at three per UTC day with the original cutoff. No Agents API was confi
 - [x] Verify first corroboration via follow-up and source refresh, opt-in and private routing, suppression on duplicate, conflict or publication, and link selection.
 - [x] Verify current discovery alongside recovery, grounded priority, checkpoint safety, resource limits, deferred work and exact benchmarks with synthetic clients.
 - [x] Run isolated backend and frontend verification. The local run passed 532 backend tests and 23 subtests with SQLite, disposable PostgreSQL 17 and the opt-in workbook. Eight SQLite datetime warnings remain. All 69 frontend tests, the production build and four hosting checks passed.
-- [ ] Verify the merged Git revision on Railway and one authorized test notification. Record the deployment evidence on the release PR without publishing recipient details.
+- [x] Verify the merged Git revision on Railway and one authorized test notification. Record the deployment evidence on the release PR without publishing recipient details. [PR #12](https://github.com/MichelleCovali/mcad-bot/pull/12) records the release of dfc81e0 and acceptance of a single private test.
 
 A synthetic nine-day delay with 30 queued leads placed a new supported report
 in the first verification group and created a single subscriber delivery. All
@@ -211,3 +211,23 @@ in the first verification group and created a single subscriber delivery. All
 could not advance the checkpoint. A missing second origin, a contradictory
 claim or missing evidence on an old queued message prevented subscriber alerts.
 These checks do not measure live discovery recall or actual device delivery.
+
+## Long-running verification and administrative progress
+
+- [x] Check background reservation, stop controls, conflict and daily-limit handling with a fake provider. Verify the original synchronous route still passes.
+- [x] Verify manual progress, status-only retries, synchronous compatibility and error handling in the UI.
+- [x] Check group response limits, strict source validation and recovery of failed work using synthetic fixtures. Compare against production error metadata without submitting another request.
+- [x] Simulate verification completing after the former cutoff, a paused worker, a stalled job and an expired or replaced manual reservation. Verify status reads cannot create paid requests and that the replacement owns the only live lease.
+
+The isolated suite passed 546 backend tests and 23 subtests, including
+disposable PostgreSQL and workbook checks. Eight SQLite datetime warnings
+remain. All 74 frontend tests, the production build and four hosting checks
+passed. In a local browser simulation, starting, reloading and refreshing
+produced one simulated search submission and three subsequent status reads.
+A simulated group still running after eight minutes completed at minute twelve
+without a second submission.
+
+The preceding production run completed three discovery passes but failed
+verification. All 22 unresolved leads remained queued, including the five
+selected for verification. The tests cover the observed failure modes. They
+do not establish a live incident detection rate for the revised limits.
