@@ -428,7 +428,16 @@ def create_app(settings=None, engine=None):
         if not target.is_relative_to(static_root):
             raise HTTPException(404, "File not found.")
         if target.is_file():
-            return FileResponse(target)
+            media_types = {
+                ".js": "application/javascript",
+                ".mjs": "application/javascript",
+                ".css": "text/css",
+            }
+
+            return FileResponse(
+                target,
+                media_type=media_types.get(target.suffix.lower())
+            )
         index = static_root / "index.html"
         if index.is_file() and (not path or "." not in path.rsplit("/", 1)[-1]):
             return FileResponse(index, headers={"Cache-Control": "no-cache"})

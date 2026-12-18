@@ -11,6 +11,9 @@ let AutomaticReportingWindow;
 let MonitorUsageHistory;
 let MonitorRunSpend;
 let monitorSettingsDraft;
+let runPresentation;
+let DiscoverySummary;
+let TelegramConnectionDetails;
 
 before(async () => {
   server = await createServer({
@@ -20,9 +23,10 @@ before(async () => {
     esbuild: { jsx: "automatic" },
     optimizeDeps: { noDiscovery: true, entries: [] },
   });
-  ({ DailySearchCoverage, RunSearchCoverage, AutomaticReportingWindow, MonitorUsageHistory, MonitorRunSpend, monitorSettingsDraft } = await server.ssrLoadModule(
+  ({ DailySearchCoverage, RunSearchCoverage, AutomaticReportingWindow, MonitorUsageHistory, MonitorRunSpend, monitorSettingsDraft, runPresentation, DiscoverySummary } = await server.ssrLoadModule(
     "/src/components/AIMonitorSettings.jsx",
   ));
+  ({ TelegramConnectionDetails } = await server.ssrLoadModule("/src/components/TelegramSettings.jsx"));
 });
 
 after(async () => { await server?.close(); });
@@ -209,4 +213,34 @@ test("research reuse distinguishes skipped verification from observed provider r
   }));
   assert.doesNotMatch(missing, /0 repeat page opens observed/);
   assert.match(missing, /— repeat page opens observed/);
+});
+
+
+test("search summaries distinguish partial, legacy and fully recorded runs", () => {
+  const passes = [{ name: "primary", status: "completed" }, { name: "gap_check", status: "completed" }];
+  const completed = { status: "completed", coverage: { passes, verification: { status: "completed" } } };
+  assert.equal(runPresentation(completed).label, "Completed");
+  assert.equal(runPresentation({ ...completed, coverage: { passes, verification: { status: "partial" } } }).label, "Completed with gaps");
+  assert.equal(runPresentation({ ...completed, coverage: { ...completed.coverage, limitations: ["More leads remain"] } }).label, "Completed with gaps");
+  assert.equal(runPresentation({ status: "completed" }).label, "Finished · checks not confirmed");
+  assert.equal(runPresentation({ status: "failed" }).label, "Failed");
+  assert.equal(runPresentation({ status: "running" }).label, "In progress");
+});
+
+test("discovery summary explains why AI is unavailable without inventing spending", () => {
+  const html = renderToStaticMarkup(createElement(DiscoverySummary, { status: { serverEnabled: false, keyConfigured: true, effectiveEnabled: false, runsPerDay: 3, usageToday: { runs: 0 }, runs: [] } }));
+  assert.match(html, /Disabled on server/);
+  assert.match(html, /Estimated API spend today<\/p><strong>—<\/strong>/);
+  assert.match(html, /disabled="">Run AI search now/);
+  assert.match(html, /Not scheduled/);
+});
+
+test("Telegram distinguishes subscriber, review and test configuration without claiming a live connection", () => {
+  const html = renderToStaticMarkup(createElement(TelegramConnectionDetails, { status: { configured: true, testChatConfigured: false, reviewConfigured: false, activeSubscribers: 2, pendingDeliveries: 3 } }));
+  assert.match(html, /Bot token configured/);
+  assert.match(html, /Subscriber notifications/);
+  assert.match(html, /Editorial review chat/);
+  assert.match(html, /Test chat ID missing/);
+  assert.match(html, /3 pending deliveries/);
+  assert.doesNotMatch(html, /Bot connected/);
 });

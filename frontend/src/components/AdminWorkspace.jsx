@@ -10,7 +10,8 @@ import "./admin-workspace.css";
 const sections = [
   ["overview", "Overview"],
   ["review", "Review queue"],
-  ["monitor", "Discovery"],
+  ["monitor", "AI discovery"],
+  ["settings", "Settings"],
   ["learning", "Feedback & prompts"],
   ["team", "Team access"],
 ];
@@ -144,6 +145,8 @@ function Team({ client, user }) {
   </div>;
 }
 
+const runLabels = { completed: "Completed", failed: "Failed", interrupted: "Interrupted", running: "Running" };
+
 function Overview({ client, admin, readSection }) {
   const [health, setHealth] = useState(null);
   const [status, setStatus] = useState(null);
@@ -164,12 +167,20 @@ function Overview({ client, admin, readSection }) {
       </div>
       <dl className="workspace-stats workspace-metrics">
         {[
-          ["Published incidents", health?.incidents.total],
-          ["Mapped records", health?.incidents.mapped],
-          ["Awaiting review", health?.feed.pendingCandidates],
+          ["Published incidents", health?.incidents?.total],
+          ["Mapped records", health?.incidents?.mapped],
+          ["Awaiting review", health?.feed?.pendingCandidates],
           ...(admin ? [["AI discovery", status ? status.effectiveEnabled ? "Active" : "Paused" : null]] : []),
         ].map(([label, value]) => <div className="workspace-stat" key={label}><dt>{label}</dt><dd>{value ?? "—"}</dd></div>)}
       </dl>
+    </section>
+    <section className="workspace-card workspace-next-actions">
+      <h2>What needs your attention?</h2>
+      <div className="workspace-action-grid">
+        <div><h3>Incident review</h3><p>{health?.feed?.pendingCandidates == null ? "Review count unavailable." : `${health.feed.pendingCandidates} reports awaiting a human decision.`} Review sources, publish new incidents or update existing records.</p><button className="primary-action" type="button" onClick={() => readSection("review")}>Review reports</button></div>
+        {admin && <div><h3>AI discovery</h3><p>{status ? (status.effectiveEnabled ? "Monitoring enabled." : status.pausedReason || "Monitoring paused.") : "Monitoring status unavailable."}</p><p>{status?.runs?.[0] ? `Latest run: ${runLabels[status.runs[0].status] || status.runs[0].status} · ${status.runs[0].candidatesCreated ?? 0} drafts added · ${formatDate(status.runs[0].startedAt)}` : "No recent run available."}</p><button className="secondary-action" type="button" onClick={() => readSection("monitor")}>View discovery activity</button></div>}
+        {admin && <div><h3>Workspace settings</h3><p>Manage Telegram notifications and import historical Excel records.</p><button className="secondary-action" type="button" onClick={() => readSection("settings")}>Open settings</button></div>}
+      </div>
     </section>
   </div>;
 }
@@ -258,7 +269,8 @@ export function AdminWorkspace() {
       {error && <p className="inline-error" role="alert">{error}</p>}
       {selected[0] === "overview" && <Overview client={client} admin={admin} readSection={setSection} />}
       {selected[0] === "review" && <AdminPanel client={client} canCreate={admin} />}
-      {selected[0] === "monitor" && <div className="workspace-stack"><AIMonitorSettings client={client} /><TelegramSettings client={client} /><WorkbookImport client={client} /></div>}
+      {selected[0] === "monitor" && <AIMonitorSettings client={client} />}
+      {selected[0] === "settings" && <div className="workspace-stack"><p className="workspace-muted">Manage external notifications and historical data. These settings do not start an AI search.</p><TelegramSettings client={client} /><WorkbookImport client={client} /></div>}
       {selected[0] === "learning" && <LearningPanel client={client} />}
       {selected[0] === "team" && <Team client={client} user={user} />}
     </main>

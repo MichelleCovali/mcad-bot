@@ -203,12 +203,69 @@ export function MonitorRunSpend({ entry }) {
   return <span>{usd(cost)}{partial ? " recorded (partial estimate)" : ""}</span>;
 }
 
+export function runPresentation(entry) {
+  const verification = entry.coverage?.verification?.status;
+  const passes = entry.coverage?.passes;
+  if (entry.status === "running") return { label: "In progress", tone: "neutral" };
+  if (["failed", "interrupted"].includes(entry.status)) return { label: entry.status === "failed" ? "Failed" : "Interrupted", tone: "warning" };
+  if (entry.status !== "completed") return { label: "Status unavailable", tone: "neutral" };
+  if (verification === "partial" || verification === "failed" || entry.coverage?.verification?.leadsDeferred > 0 || recordedText(entry.coverage?.limitations).length > 0 || (Array.isArray(passes) && passes.some(pass => pass?.candidateLimitReached || ["failed", "skipped_budget", "pending", "running"].includes(pass?.status)))) return { label: "Completed with gaps", tone: "warning" };
+  if (!Array.isArray(passes) || !["primary", "gap_check"].every(name => passes.some(pass => pass?.name === name && pass.status === "completed")) || !["completed", "not_needed"].includes(verification)) return { label: "Finished · checks not confirmed", tone: "neutral" };
+  return { label: "Completed", tone: "positive" };
+}
+
+function RunState({ entry }) {
+  const presentation = runPresentation(entry);
+  return <span className={`monitor-badge monitor-badge--${presentation.tone}`}>{presentation.label}</span>;
+}
+
+function runExplanation(entry) {
+  if (entry.status === "running") return "Research is in progress.";
+  if (["failed", "interrupted"].includes(entry.status)) return "Search did not finish normally. Check the details for any saved results or unfinished work.";
+  if (runPresentation(entry).tone === "warning") return "Some research remains incomplete. Open the source-check details to see what happened.";
+  if (runPresentation(entry).tone === "neutral") return "Search-check records are incomplete or unavailable.";
+  return "Eligible drafts are saved for human review; no automatic publication.";
+}
+
+export function DiscoverySummary({ status, busy, running, onRun, onRefresh, onSettings }) {
+  const usage = status.usageToday;
+  const latest = status.runs?.[0];
+  const activeRun = running || status.runs?.some(entry => entry.status === "running");
+  const label = activeRun ? "Search in progress" : !status.serverEnabled ? "Disabled on server" : !status.keyConfigured ? "API key missing" : status.effectiveEnabled ? "Enabled" : "Paused";
+  const explanation = activeRun ? "Wait for the current search to finish before starting another." : !status.serverEnabled ? "AI searches are disabled by the server configuration. Ask the administrator to enable them when ready." : !status.keyConfigured ? "An OpenAI API key must be configured on the server before searching." : status.effectiveEnabled ? "AI searches are allowed. The next eligible search time is shown below; automatic scheduling also requires background workers." : "No new AI search can start until you enable and save search settings.";
+  const quotaReached = usage?.runs != null && usage.runs >= status.runsPerDay;
+  return <div className="monitor-summary">
+    <div className="monitor-status-panel">
+      <div><p className="monitor-eyebrow">Search status</p><h3>{label}</h3><p>{explanation}</p></div>
+      <div className="monitor-controls">
+        <button className="primary-action" type="button" disabled={busy || activeRun || !status.effectiveEnabled || quotaReached} onClick={onRun}>{running ? "Searching…" : "Run AI search now"}</button>
+        <button className="secondary-action" type="button" disabled={busy} onClick={onRefresh}>Refresh status</button>
+        {!status.effectiveEnabled && <button className="secondary-action" type="button" onClick={onSettings}>Open search settings</button>}
+      </div>
+      {quotaReached && <p className="admin-help">The daily search allowance has been reached (UTC).</p>}
+      <p className="admin-help">Manual searches can incur OpenAI API charges. Incidents are never published automatically.</p>
+    </div>
+    <div className="workspace-stats" aria-label="UTC daily discovery usage">
+      {[["Searches today (UTC)", `${usage?.runs ?? "—"} / ${status.runsPerDay ?? "—"}`],
+        ["Drafts added today (UTC)", status.usageHistory?.days?.at(-1)?.candidatesCreated ?? "—"],
+        ["Estimated API spend today", usd(usage?.knownEstimatedUsd ?? usage?.estimatedUsd)],
+        ["Next eligible search (local time)", status.effectiveEnabled ? readableDate(status.nextRunAt) : "Not scheduled"]].map(([label, value]) => <div className="workspace-card workspace-stat" key={label}><p>{label}</p><strong>{value}</strong></div>)}
+    </div>
+    {usage?.warning && <p className="inline-error" role="alert">Estimated spending reached the daily warning threshold of {usd(status.dailyWarningUsd)}. This does not stop searches.</p>}
+    {usage?.unpricedRuns > 0 && <p className="admin-help">Today's spending estimate is incomplete for {usage.unpricedRuns} run(s).</p>}
+    {latest && <div className="monitor-latest"><div className="monitor-run-heading"><strong>Latest search · {readableDate(latest.startedAt)}</strong><RunState entry={latest} /></div><p>{latest.candidatesCreated ?? "—"} new drafts · <MonitorRunSpend entry={latest} /></p><p className="admin-help">{runExplanation(latest)}</p></div>}
+  </div>;
+}
+
 export function AIMonitorSettings({ client, onRunComplete }) {
   const [status, setStatus] = useState(null);
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [view, setView] = useState("activity");
+  const [showAllRuns, setShowAllRuns] = useState(false);
+  const [running, setRunning] = useState(false);
 
   function accept(result) {
     setStatus(result);
@@ -247,7 +304,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
       } : {};
       const result = await client.saveAISettings({ ...draft, costRates, dailyWarningUsd: Number(draft.dailyWarningUsd), enabled: status.serverEnabled && draft.enabled });
       accept(result);
-      setMessage(result.effectiveEnabled ? "Monitor settings saved. Scheduled AI searches are enabled." : "Monitor settings saved. AI search remains paused.");
+      setMessage(result.effectiveEnabled ? "Search settings saved. AI searches are enabled." : "Search settings saved. AI search remains paused.");
     } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
@@ -255,6 +312,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
   async function run() {
     if (!status?.effectiveEnabled || busy) return;
     setBusy(true);
+    setRunning(true);
     setError("");
     setMessage("");
     try {
@@ -271,12 +329,13 @@ export function AIMonitorSettings({ client, onRunComplete }) {
         setError(`${failed ? `The search run ${result.status}. ` : "The search run finished. "}The view could not refresh. ${failure.message}`);
       }
     } catch (failure) { setError(failure.message); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setRunning(false); }
   }
 
   return (
     <section className="workspace-card ai-monitor-settings">
-      <h2>Open-web monitoring</h2>
+      <h2>AI incident discovery</h2>
+      <p className="admin-help">Find possible maritime cyber incidents, check sources, and send drafts for human review. Nothing is published automatically.</p>
       {error && <p className="inline-error" role="alert">{error}</p>}
       {message && <p className="success-message" role="status">{message}</p>}
       {!status ? (
@@ -286,39 +345,34 @@ export function AIMonitorSettings({ client, onRunComplete }) {
         </div>
       ) : (
         <>
-          <p className="monitor-state" role="status">
-            {status.effectiveEnabled ? "AI monitoring is enabled." : "AI search is paused. No AI search is scheduled."}
-          </p>
-          {!status.serverEnabled && <p className="admin-help">OpenAI search is disabled on the server. You can prepare the schedule, but enabling or running a search is locked.</p>}
-          <p className="admin-help">OpenAI API key: {status.keyConfigured ? "configured on the server" : "not configured"}. Discovery: {status.discoveryModel}. Verification: {status.verificationModel}.</p>
-          <div className="workspace-stats" aria-label="UTC daily discovery usage">
-            {[["Runs today (UTC)", `${status.usageToday?.runs ?? 0} / ${status.runsPerDay}`],
-              ["Recorded spend today", usd(status.usageToday?.knownEstimatedUsd ?? status.usageToday?.estimatedUsd)],
-              ["Per approved incident", usd(status.usageToday?.estimatedUsdPerApproved)],
-              ["Next search", readableDate(status.nextRunAt)]].map(([label, value]) => <div className="workspace-card workspace-stat" key={label}><p>{label}</p><strong>{value}</strong></div>)}
-          </div>
-          {status.usageToday?.warning && <p className="inline-error" role="alert">Estimated discovery spend reached the daily warning threshold of {usd(status.dailyWarningUsd)}.</p>}
-          {status.usageToday?.unpricedRuns > 0 && <p className="workspace-muted">Today’s spend includes all priced stages. Estimates are incomplete for some runs.</p>}
-          <MonitorUsageHistory history={status.usageHistory} />
-          <DailySearchCoverage coverage={status.coverageToday} />
-          <AutomaticReportingWindow window={status.automaticWindow} />
-          <form onSubmit={save}>
+          <DiscoverySummary status={status} busy={busy} running={running} onRun={run} onRefresh={refresh} onSettings={() => setView("settings")} />
+          <nav className="monitor-views" aria-label="AI discovery views">
+            {[["activity", "Search activity"], ["settings", "Search settings"], ["costs", "API costs"], ["diagnostics", "Diagnostics"]].map(([key, label]) =>
+              <button key={key} type="button" className="secondary-action" aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>)}
+          </nav>
+          <div className="monitor-view" hidden={view !== "settings"}>
+            <h3>Search settings</h3>
+            <p className="admin-help">Choose how often MCAD searches, how much research it may perform and what topics to prioritise. Changes take effect after saving.</p>
+            <form onSubmit={save}>
             <label className="monitor-toggle">
               <input type="checkbox" checked={draft.enabled} disabled={busy || !status.serverEnabled || (!status.keyConfigured && !draft.enabled)}
                 onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />
-              Enable scheduled AI searches
+              Enable AI searches (manual and scheduled)
             </label>
+            <p className="admin-help">Turn this off and save to pause future searches. Automatic scheduling also requires background workers.</p>
             <div className="incident-form-grid">
-              <label>Runs per day
+              <label>Searches per day
                 <select value={draft.runsPerDay} disabled={busy} onChange={(event) => setDraft({ ...draft, runsPerDay: Number(event.target.value) })}>
                   {[3, 4, 6].map((count) => <option key={count} value={count}>{count} runs per day</option>)}
                 </select>
               </label>
-              <label>Maximum candidates per run
+              <label>Maximum leads selected per search
+                <small className="workspace-muted">Limits how many leads are selected for verification.</small>
                 <input type="number" min="1" max="10" step="1" required value={draft.maxCandidates} disabled={busy}
                   onChange={(event) => setDraft({ ...draft, maxCandidates: Number(event.target.value) })} />
               </label>
-              <label>Web tool calls per run
+              <label>Web research allowance per search
+                <small className="workspace-muted">Shared by discovery and verification; not a dollar limit.</small>
                 <input type="number" min="2" max="60" step="1" required value={draft.maxToolCalls} disabled={busy}
                   onChange={(event) => setDraft({ ...draft, maxToolCalls: Number(event.target.value) })} />
               </label>
@@ -329,7 +383,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
             </div>
             <p className="admin-help">Priorities guide the search across the open web. Source-checked reports may be sent to Telegram for review; publishing to the public archive requires a reviewer.</p>
             <details className="workspace-card workspace-disclosure">
-              <summary>Spend estimates and warning threshold</summary>
+              <summary>Advanced: API pricing and daily spending warning</summary>
               <p className="admin-help">Enter the rates from your <a href="https://developers.openai.com/api/docs/pricing" target="_blank" rel="noopener noreferrer">OpenAI pricing plan</a> for future estimates. Estimates exclude prompt analysis and may differ from billing. This warning appears in the dashboard; it does not stop a run.</p>
               <div className="incident-form-grid">
                 {Object.entries(rateLabels).map(([key, label]) => <label key={key}>{label}
@@ -341,20 +395,41 @@ export function AIMonitorSettings({ client, onRunComplete }) {
               </div>
             </details>
             <div className="admin-actions">
-              <button className="primary-action" type="submit" disabled={busy}>{busy ? "Saving…" : "Save monitor settings"}</button>
-              <button className="secondary-action" type="button" disabled={busy || !status.effectiveEnabled} onClick={run}>Run AI search now</button>
-              <button className="secondary-action" type="button" disabled={busy} onClick={refresh}>Refresh status</button>
+              <button className="primary-action" type="submit" disabled={busy}>{busy ? "Saving…" : "Save search settings"}</button>
             </div>
-          </form>
-          <h3>Recent runs</h3>
-          {!status.runs?.length ? <p>No AI searches have been run.</p> : <ul className="monitor-runs">
-            {status.runs.map((entry) => <li key={entry.id}>
-              <strong>{entry.status}</strong> · {readableDate(entry.startedAt)}
-              <p>{entry.candidatesCreated ?? 0} drafts added · {entry.skippedLeads ?? 0} screened out before verification · {entry.webSearchCalls ?? 0} web tool items · {entry.billableSearchCalls == null ? "billable searches unavailable" : `${entry.billableSearchCalls} billable searches`} · {entry.inputTokens ?? 0} input / {entry.outputTokens ?? 0} output tokens · <MonitorRunSpend entry={entry} /></p>
-              {entry.error && <p className="inline-error">{entry.error}</p>}
-              <RunSearchCoverage coverage={entry.coverage} />
-            </li>)}
-          </ul>}
+            </form>
+          </div>
+          <div className="monitor-view" hidden={view !== "activity"}>
+            <h3>Search activity</h3>
+            <p className="admin-help">Each search looks for reports, checks sources and saves eligible drafts for human review. A completed search is not proof that every incident was found.</p>
+            {!status.runs?.length ? <div className="monitor-empty"><strong>No searches recorded yet</strong><p>Results will appear here after the first search.</p></div> : <>
+              <ul className="monitor-history">
+                {(showAllRuns ? status.runs : status.runs.slice(0, 5)).map((entry) => <li key={entry.id}>
+                  <div className="monitor-run-heading"><strong>{readableDate(entry.startedAt)}</strong><RunState entry={entry} /></div>
+                  <p className="monitor-run-result">{entry.candidatesCreated ?? "—"} new drafts · <MonitorRunSpend entry={entry} /></p>
+                  <p className="admin-help">{runExplanation(entry)}</p>
+                  {entry.error && <p className="inline-error">{entry.error}</p>}
+                  <RunSearchCoverage coverage={entry.coverage} />
+                  <details className="workspace-disclosure"><summary>Technical usage</summary><p>{entry.skippedLeads ?? 0} screened out before verification · {entry.webSearchCalls ?? 0} web tool items · {entry.billableSearchCalls == null ? "billable searches unavailable" : `${entry.billableSearchCalls} billable searches`} · {entry.inputTokens ?? 0} input / {entry.outputTokens ?? 0} output tokens</p></details>
+                </li>)}
+              </ul>
+              {status.runs.length > 5 && <button className="secondary-action" type="button" onClick={() => setShowAllRuns(!showAllRuns)}>{showAllRuns ? "Show latest 5 searches" : `Show all ${status.runs.length} recent searches`}</button>}
+            </>}
+          </div>
+          <div className="monitor-view" hidden={view !== "costs"}>
+            <h3>Spending and usage</h3>
+            <p className="admin-help">Costs are estimates, not the OpenAI invoice. A spending warning is informational and does not stop searches.</p>
+            <p>Estimated cost per approved incident today (UTC): <strong>{usd(status.usageToday?.estimatedUsdPerApproved)}</strong></p>
+            <MonitorUsageHistory history={status.usageHistory} />
+            <button type="button" className="secondary-action" onClick={() => setView("settings")}>Change pricing or spending warning</button>
+          </div>
+          <div className="monitor-view" hidden={view !== "diagnostics"}>
+            <h3>Search diagnostics</h3>
+            <p className="admin-help">For troubleshooting search coverage, delayed leads and provider usage.</p>
+            <DailySearchCoverage coverage={status.coverageToday} />
+            <AutomaticReportingWindow window={status.automaticWindow} />
+            <p className="admin-help">Discovery model: {status.discoveryModel || "Not recorded"} · Verification model: {status.verificationModel || "Not recorded"}.</p>
+          </div>
         </>
       )}
     </section>
