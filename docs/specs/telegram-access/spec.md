@@ -38,3 +38,15 @@ review actions and future private deliveries. Keep ordinary subscriptions in
 open mode. Other subscribers receive publications after review. Make this
 distinction visible before administrators change the list. Retain the single
 editorial chat option for installations that use it.
+
+
+### Read-only administration inbox
+
+Administrators can inspect the saved links under **Telegram → Missed event
+links**. The authenticated list is paginated, newest first, and exposes only
+the link, submission time and row ID. It omits the Telegram sender information.
+The UI shows URL text with an explicit copy action, rather than automatically
+opening a link or showing a remote preview. This is not a candidate queue:
+reading or copying a link does not perform research, send alerts, publish,
+or mark the link reviewed. A future status or candidate-promotion workflow
+requires a separately agreed scope.

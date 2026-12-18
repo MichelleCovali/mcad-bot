@@ -1,51 +1,51 @@
-# Импорт MCAD из Excel
+# MCAD Excel import
 
-Импорт сохраняет исходные поля, ссылки и происхождение данных. Исходный XLSX читается локально и не изменяется; формулы не выполняются. Файл, отчёты и БД не должны попадать в Git или в `frontend/public`: для них используется игнорируемая папка `data/`.
+The import preserves original fields, references and data provenance. The source XLSX is read locally without modification; formulas are not executed. The workbook, reports and database must not be committed to Git or placed in `frontend/public`. Use the ignored `data/` directory.
 
-После установки Python-зависимостей и настройки `DATABASE_URL` создайте схему и выполните импорт из корня проекта:
+After installing the Python dependencies and configuring `DATABASE_URL`, create the schema and run the import from the project root:
 
 ```sh
 python -m mcad migrate
 python -m mcad.import_workbook /path/to/MCAD.xlsx --report data/import-report.json
 ```
 
-Для проверки без подключения к БД добавьте `--dry-run`. Адрес БД берётся из конфигурации сервера, а не из аргументов команды; не сохраняйте пароль подключения в документации. Исторический импорт всегда использует `notify=False`: существующие 440 записей не создают Telegram-уведомлений.
+Add `--dry-run` to validate without connecting to the database. The database address comes from server configuration, not command-line arguments; do not save the connection password in documentation. Historical import always uses `notify=False`: the existing 440 records do not generate Telegram notifications.
 
-## Состав проверенного источника
+## Contents of the validated source
 
-В версии, исследованной 2026-10-22, лист `Database` содержит **440 непустых записей**, 33 именованных поля, 9 пустых завершающих строк и две пустые колонки. Все записи имеют заголовок, год и номер ссылки. Автофильтр источника заканчивается на строке 425, но записи продолжаются до строки 441; импорт читает все непустые строки независимо от фильтров.
+In the version examined on 2026-10-22, the `Database` sheet contains **440 non-empty records**, 33 named fields, nine trailing empty rows and two empty columns. Every record has a title, year and reference number. The source autofilter ends at row 425, but records continue through row 441; the importer reads all non-empty rows regardless of filters.
 
-Номеров ссылки 431: девять номеров используются для двух разных записей. Они не объединяются. Внешний идентификатор формируется из номера и SHA-256 нормализованного заголовка; перестановка строк его не меняет. Если однажды появятся одинаковые номер и заголовок, добавляется отпечаток исходных значений и порядковый номер точного повтора. Изменение самого заголовка требует ручного сопоставления со старой записью: импорт не угадывает, относится ли исправление к прежнему инциденту.
+There are 431 distinct reference numbers: nine numbers are used for two different records. They are not merged. The external identifier is derived from the reference number and the SHA-256 hash of the normalized title; changing row order does not change it. If identical reference numbers and titles appear, a fingerprint of the original values and a sequence number for exact repeats are added. Changing the title itself requires manual matching to the old record: the importer does not guess whether a correction belongs to an earlier incident.
 
-Повторный импорт файла с тем же SHA-256 возвращает существующий пакет импорта, создаёт ноль записей и ноль уведомлений. Другой файл с теми же внешними идентификаторами обновляет соответствующие записи. Весь пакет записывается одной транзакцией: ошибка БД откатывает пакет целиком.
+Reimporting a file with the same SHA-256 returns the existing import batch, creates zero records and zero notifications. A different file with the same external identifiers updates the corresponding records. The entire batch is written in one transaction; a database error rolls back the whole batch.
 
-## Поля и связи
+## Fields and relationships
 
-Все 33 поля доступны как нормализованные поля БД. `Reference URL` разбирается в отдельные ссылки; `Victim identity`, `Threat Actor` и местоположение связаны с записью через дочерние таблицы. Составные названия организаций и акторов не разделяются по запятым автоматически: такая запятая может быть частью имени.
+All 33 fields are available as normalized database fields. `Reference URL` is parsed into individual links; `Victim identity`, `Threat Actor` and location are linked through child tables. Composite organization and actor names are not automatically split on commas, which may be part of a name.
 
-В `raw_fields` остаются оригинальные заголовки с пробелами и исходные значения. `_cells` содержит адреса ячеек, Excel-типы и форматы, текст формул, их сохранённые значения и обычные гиперссылки. Сохраняются различия между `null`, пустой строкой и пробелами. `_source` содержит SHA-256, лист и строку источника; `_country_relations` связывает каждую страну с ролью и кодом из листа `lists`.
+`raw_fields` retains the original headers, including spaces, and original values. `_cells` contains cell addresses, Excel types and formats, formula text, cached formula values and ordinary hyperlinks. Differences between `null`, an empty string and whitespace are preserved. `_source` contains SHA-256, source sheet and row; `_country_relations` associates each country with its role and code from the `lists` sheet.
 
-В метаданных `ImportBatch` сохраняются все непустые строки `lists`, исходные определения таблиц и валидации, именованные диапазоны и справочники. В источнике 249 ISO-кодов, отдельное значение `Other` без кода и строка со ссылкой на происхождение справочника; последние две строки сохраняются как исходные данные и не превращаются в страны. Справочники содержат 3 области воздействия, 13 методов и 9 типов жертв. Их значения не ограничивают импорт: новые и составные категории сохраняются.
+`ImportBatch` metadata preserves all non-empty `lists` rows, source table and validation definitions, named ranges and catalogs. The source contains 249 ISO codes, a separate `Other` value without a code, and a row linking to the catalog's provenance; the last two are preserved as source data and are not converted into countries. The catalogs contain three impact areas, 13 methods and nine victim types. Their values do not restrict import: new and composite categories are retained.
 
-`USA`, `UK`, `UAE` и известные варианты названий сопоставляются с кодами справочника. Очевидные варианты написания `Ukarine`, `Vietman`, `Libanon` также нормализуются, а исходное написание остаётся в `raw_fields`. Неопределённые значения и регионы не получают выдуманный код страны. Например, `Asia Region` и `Geoje-si` остаются неразрешёнными значениями для проверки.
+`USA`, `UK`, `UAE` and known name variants are matched to catalog codes. Obvious spelling variants `Ukarine`, `Vietman`, `Libanon` are also normalized, while original spelling remains in `raw_fields`. Unknown values and regions do not receive invented country codes. For example, `Asia Region` and `Geoje-si` remain unresolved values for review.
 
-## География и даты
+## Geography and dates
 
-**426 записей** имеют координаты из источника, **14** остаются без точки. Одна исходная пара разделена пробелами вместо запятой; она разбирается без геокодирования. Из 14 записей без координат одна описывает несколько городов, восемь содержат только страну, пять не имеют ни страны, ни места.
+**426 records** have source coordinates; **14** have no map point. One original coordinate pair is separated by spaces rather than a comma; it is parsed without geocoding. Of the 14 records without coordinates, one describes multiple cities, eight contain only a country and five contain neither a country nor a location.
 
-Исходные точки могут обозначать порт, город, столицу, регион или приблизительную позицию. В 152 строках текст места совпадает с названием страны. Они помечены `location_precision=source_provided`; это не подтверждение точного места атаки. Импорт не запрашивает внешний геокодер, не подставляет центры стран и не меняет местами широту и долготу. Некорректные или отсутствующие координаты сохраняются в исходных полях, а запись остаётся в БД и списке без маркера. 426 записей используют 365 различных числовых точек; совпадающие координаты не служат причиной объединять инциденты.
+Source points may represent a port, city, capital, region or approximate position. In 152 rows, the location text matches the country name. They are marked `location_precision=source_provided`; this does not confirm the exact attack location. The importer does not request external geocoding, substitute country centers, or swap latitude and longitude. Invalid or missing coordinates are preserved in original fields, and the record stays in the database and list without a marker. The 426 records use 365 distinct numeric points; matching coordinates are not grounds for merging incidents.
 
-Год сохраняется отдельно от месяца и конечного года. У 63 записей месяц неизвестен; 13 записей охватывают несколько лет. Точного дня в источнике нет, поэтому `date_start` остаётся `null`, а `date_text` и `date_precision` отражают месяц, год или диапазон. Последние цифры номера ссылки не трактуются как день. В одном случае год номера расходится с колонкой `Year`; используется явно указанная колонка, а расхождение попадает в отчёт.
+Year is stored separately from month and ending year. For 63 records the month is unknown; 13 span multiple years. The source does not specify exact days, so `date_start` remains `null`, and `date_text` and `date_precision` reflect a month, year or range. The last digits of the reference number are not treated as a day. In one case the year in the reference number differs from the `Year` column; the explicit column is used and the discrepancy appears in the report.
 
-## Контроль полноты
+## Completeness checks
 
-Отчёт показывает число исходных, принятых, помещённых на проверку, отображаемых и неотображаемых на карте строк, предупреждения и ID пакета. Каждая непустая строка должна соответствовать инциденту либо сохранённой исходной строке с причиной проверки. Строка без обязательного заголовка сохраняется в карантине и `ImportRow`, а не исчезает. Для текущего источника: 440 принятых строк, 0 в карантине, 426 точек, 14 записей без точки.
+The report shows counts of source, accepted, quarantined, mapped and unmapped rows, warnings and the batch ID. Each non-empty row must correspond to an incident or a retained source row with a reason for review. A row without a required title is quarantined and retained in `ImportRow`, not discarded. For the source examined: 440 accepted rows, zero quarantined, 426 mapped, 14 unmapped.
 
-Проверки парсера, атомарности, карантина и тихого повторного импорта:
+Parser, atomicity, quarantine and silent reimport checks:
 
 ```sh
 python -m pytest tests/test_import_workbook.py
 MCAD_TEST_WORKBOOK=/path/to/MCAD.xlsx python -m pytest tests/test_import_workbook.py
 ```
 
-Первый вариант выполняет автономные проверки; второй дополнительно проверяет фактический частный источник, все 440 записей, сохранность файла и повторный импорт в временную SQLite-БД. Исходный файл не требуется и не публикуется в CI.
+The first command runs standalone checks; the second additionally checks the actual private source, all 440 records, preservation of the file and reimport into a temporary SQLite database. The source file is not required or published in CI.

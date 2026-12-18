@@ -7,7 +7,7 @@ records with no coordinates in the list.
 
 ## First sign-in
 
-1. Deploy a release with schema migrations 5–8. The production image applies
+1. Deploy a release with schema migrations 1–14. The production image applies
    migrations on startup; take a database backup before the first deployment.
 2. In an interactive shell on the deployed Railway `mcad-web` service, run
    `python -m mcad create-admin --email name@example.com`. Enter a unique
@@ -83,7 +83,7 @@ source checks and eligible subscriber count before diagnosing a delivery failure
 
 Keep `ENABLE_AI_SEARCH=false` until live research is approved. Saved search
 priorities guide open-web discovery rather than restricting it to a source
-list. The Discovery page shows run history, tokens, tool calls, and leads screened
+list. The AI discovery page shows run history, tokens, tool calls, and leads screened
 before verification. Admins can enter the applicable per-model rates and set
 a daily dashboard warning. Costs are estimates, not provider billing; the
 warning does not stop spending. Cost per approved incident uses priced runs
@@ -107,7 +107,7 @@ its new facts.
 When an editor rejects a draft, the original proposal and explanation are
 saved together as a confirmed regression case. With `ENABLE_AI_FEEDBACK=true`,
 an API key and background workers, the server batches new editorial rejections
-into prompt drafts. **Feedback & prompts** also supports an explicit draft request
+into prompt drafts. **Feedback and prompts** also supports an explicit draft request
 and evaluation. Case replay uses the saved evidence and editor's explanation
 without web tools. An administrator activates a version after all confirmed cases
 pass. Previous versions and the built-in prompt are available for rollback.
