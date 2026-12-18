@@ -7,7 +7,7 @@ records with no coordinates in the list.
 
 ## First sign-in
 
-1. Deploy a release with schema migrations 5–8. The production image applies
+1. Deploy an approved release with the current schema migrations (1–12 in this snapshot). The production image applies
    migrations on startup; take a database backup before the first deployment.
 2. In an interactive shell on the deployed Railway `mcad-web` service, run
    `python -m mcad create-admin --email name@example.com`. Enter a unique
@@ -52,12 +52,14 @@ workers and both paid AI switches off by default in test.
 
 Keep `ENABLE_AI_SEARCH=false` until live research is approved. Saved search
 priorities guide open-web discovery rather than restricting it to a source
-list. The Discovery page shows run history, tokens, tool calls, and leads screened
+list. The AI discovery page shows run history, tokens, tool calls, and leads screened
 before verification. Admins can enter the applicable per-model rates and set
 a daily dashboard warning. Costs are estimates, not provider billing; the
 warning does not stop spending. Cost per approved incident uses priced runs
 started that UTC day and their approved results. Run and tool limits still
 constrain requests independently.
+
+Telegram notification controls and historical Excel import are under **Settings**.
 
 Set `TELEGRAM_REVIEW_CHAT_ID` to the numeric ID of a private chat or internal
 group, and `TELEGRAM_REVIEWER_IDS` to the comma-separated numeric Telegram user

@@ -211,7 +211,7 @@ Some interrupted requests can incur
 cost without a returned usage report. These controls limit work; they are not a hard
 dollar spending cap. Use the OpenAI project's Usage view for actual billing.
 
-Discovery → API usage history shows the last 7 or 30 UTC days, including the current
+AI discovery → API usage history and estimated costs shows the last 7 or 30 UTC days, including the current
 day. It lists estimated USD spent, runs, failures, drafts, recorded input and output
 tokens, and recorded billable searches. Days are based on the run start. The daily
 warning uses the sum of all priced stages. Partial and unavailable estimates carry
