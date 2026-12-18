@@ -20,7 +20,7 @@ from .auth_api import auth_router
 from .config import Settings
 from .db import get_session_factory, make_engine
 from .editorial import approve_candidate, create_manual_incident, edit_manual_incident, reject_candidate
-from .models import Candidate, CandidateDelivery, Delivery, ImportBatch, Incident, IncidentRevision, Subscriber, TelegramMissedEvent
+from .models import Candidate, CandidateDelivery, Delivery, ImportBatch, Incident, IncidentRevision, Subscriber
 from .service import ReviewConflict, apply_reviewed_incident_update, candidate_dict, incident_dict, iso, record_direct_revision, revision_dict
 from .security import ProtectedRequestsMiddleware
 from .telegram_access import AccessPolicy, StalePolicy, access_status, save_access
@@ -387,21 +387,6 @@ def create_app(settings=None, engine=None):
                 "pendingDeliveries": totals["pending"] + totals["retry"] + totals["sending"],
                 "deliveryHistory": {"sent": totals["sent"], "failed": totals["failed"],
                                     "retry": totals["retry"], "lastSentAt": iso(last_sent)}}
-
-    @app.get("/api/admin/telegram/missed-events", dependencies=[Depends(require_admin)])
-    def list_missed_events(limit: int = Query(20, ge=1, le=100),
-                           offset: int = Query(0, ge=0),
-                           session=Depends(session_dependency)):
-        # This is deliberately a read-only view of unverified submissions. Do
-        # not expose sender IDs, resolve URLs, or create research/alert events.
-        statement = select(TelegramMissedEvent).order_by(
-            TelegramMissedEvent.created_at.desc(), TelegramMissedEvent.update_id.desc()
-        ).offset(offset).limit(limit)
-        rows = session.scalars(statement).all()
-        total = session.scalar(select(func.count()).select_from(TelegramMissedEvent))
-        return {"items": [{"id": str(row.update_id), "sourceUrl": row.source_url,
-                           "submittedAt": iso(row.created_at)} for row in rows],
-                "total": total, "limit": limit, "offset": offset}
 
     @app.put("/api/admin/telegram/access", dependencies=[Depends(require_admin)])
     def update_telegram_access(payload: AccessPolicy, confirmEditors: bool = False, session=Depends(session_dependency)):

@@ -19,11 +19,9 @@ No database migration is needed.
 4. Clarify who receives alerts, selected message format, configured vs tested
    connection, editor permissions and single-chat test destination. Retain all
    existing access controls and configuration.
-5. Present a bounded, admin-only, read-only list of saved missed-event links.
-   Treat submissions as unverified, never fetch or automatically open URLs,
-   never create candidates, run AI, publish, or send messages. Expose only
-   submission time, opaque row ID and source URL; omit Telegram sender IDs.
-   No acknowledgement, deletion or promotion workflow is included.
+5. Keep the existing manual incident editor for verified additions; retire the
+   branch-only read-only missed-event inbox and its API. Preserve the existing
+   Telegram command, stored submissions and migrations.
 
 ## Verification checklist
 
@@ -31,14 +29,17 @@ No database migration is needed.
 - [x] MIME regression and existing static/API behavior pass.
 - [x] AI summary and remaining-gap UI tests pass; existing polling, usage,
   access and update regression tests pass.
-- [x] Telegram routing descriptions and read-only missed-link API/UI tests
-  pass (including unauthenticated/reviewer refusal, pagination and no side effects).
+- [x] Telegram routing descriptions and auth/access regression tests passed
+  in the original integration.
+- [x] Verify removal of the branch-only inbox without changing bot submissions,
+  notification behavior or schema (54 targeted backend tests and 80 frontend
+  tests passed). The full incident creation regression suite is checked below.
 - [x] Full isolated backend and frontend suites, build and Sites checks run.
 - [ ] Browser walkthrough (desktop/mobile); the local Chromium executable was
   unavailable and the browser download was blocked. Visual and interaction
   acceptance checks remain for the operator.
 
-## Isolated verification results
+## Historical isolated verification results (before inbox removal)
 
 Compared with main archive `2af0f17`: backend **581 passed**, 16 opt-in
 skipped, 23 subtests passed, 8 dependency warnings. Frontend **82 passed**.

@@ -13,8 +13,8 @@ In particular, keep the newer AI background progress reconciliation, usage
 chart, grouped navigation, published incident editor, Telegram access and
 listed-editor rights, delivery history, and migrations 13/14. Keep all existing
 notification types and delivery decisions. No migration or external service
-activation is included. The missed-event list reads the table introduced by
-main's migration 14.
+activation is included. Keep the table and bot command introduced by
+main's migration 14; the separate admin inbox was retired after manual review.
 
 The older quick-action layout and separate generic Settings page were not
 ported: main intentionally uses grouped sidebar navigation and already has
@@ -27,10 +27,10 @@ Reviewable commits:
 2. Serve frontend module/style MIME types explicitly.
 3. Clarify discovery status and separate activity, settings and costs.
 4. Explain Telegram audiences and delivery configuration without changing alerts.
-5. Present a read-only inbox for saved missed-event submissions.
+5. Present a read-only inbox for saved missed-event submissions (subsequently
+   withdrawn in favor of the existing manual incident editor).
 
 The scope, acceptance checks and verification boundaries are recorded in
 [plan.md](plan.md). Further work should be separate: evaluate live AI accuracy
 with a held-out labeled corpus, verify private editor actions using a dedicated
-test bot, and agree on a disposition workflow for missed links before adding
-status changes or automatic research.
+test bot. A separate submission workflow is out of scope.

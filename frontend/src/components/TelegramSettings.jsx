@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { MissedEvents } from "./MissedEvents.jsx";
 
 const MAX_USERS = 500;
 
@@ -322,7 +321,6 @@ export function TelegramSettings({ client }) {
           </section>
         </div>
       </div>
-      <MissedEvents client={client} />
     </>}
   </div>;
 }

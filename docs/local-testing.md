@@ -88,10 +88,9 @@ Network panel. Verify the JavaScript asset responds with JavaScript MIME type.
   or listed editor as described in [operations](operations.md). Actual review
   callbacks require a saved candidate and matching delivery record; a visual
   message preview cannot test authorization or publication.
-- Submit a fictional public article URL using `/missed` in the dedicated test
-  bot. Open **Telegram → Missed event links**, refresh and check the URL and time.
-  Copy is manual; the list must not open the URL or change candidates, published
-  records, delivery queues or AI usage. Reviewers cannot access this admin list.
+- If testing `/missed`, use a fictional public URL and confirm the bot acknowledges
+  the unverified submission. No separate admin inbox is provided; use the existing
+  incident editor for manually verified additions.
 - Stop both processes and leave paid research disabled when finished.
 
 Automated tests: `python -m pytest tests -q`; inside frontend, run

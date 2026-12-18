@@ -20,7 +20,6 @@ let TelegramAccess;
 let telegramEditorPreview;
 let DeliveryHistory;
 let NotificationRouting;
-let MissedEventRows;
 let isTelegramUserId;
 
 before(async () => {
@@ -35,7 +34,6 @@ before(async () => {
     "/src/components/AIMonitorSettings.jsx",
   ));
   ({ UsagePanel } = await server.ssrLoadModule("/src/components/UsagePanel.jsx"));
-  ({ MissedEventRows } = await server.ssrLoadModule("/src/components/MissedEvents.jsx"));
   ({ TelegramAccess, telegramEditorPreview, DeliveryHistory, NotificationRouting, isTelegramUserId } = await server.ssrLoadModule("/src/components/TelegramSettings.jsx"));
 });
 
@@ -561,15 +559,4 @@ test("Telegram routing explains configured audiences without claiming delivery",
   assert.match(legacy, /Test destination/);
   assert.match(view({reviewConfigured: true}), /Private review chat/);
   assert.match(view({}), /Not reported/);
-});
-
-test("missed-event submissions render as untrusted text, not automatic links or previews", () => {
-  const html = renderToStaticMarkup(createElement(MissedEventRows, { items: [
-    { id: "1", submittedAt: "2026-12-18T12:00:00Z", sourceUrl: "https://example.test/<script>alert(1)</script>" }
-  ] }));
-  assert.match(html, /https:\/\/example.test\/&lt;script&gt;/);
-  assert.match(html, /Copy link/);
-  assert.doesNotMatch(html, /href=|<script>|<img|<iframe/);
-  const empty = renderToStaticMarkup(createElement(MissedEventRows, {items: []}));
-  assert.match(empty, /No missed-event links/);
 });

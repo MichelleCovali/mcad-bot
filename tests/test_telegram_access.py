@@ -111,6 +111,18 @@ def test_only_administrators_can_view_change_or_check_telegram(client):
     assert status(client)["access"]["restricted"] is False
 
 
+def test_branch_inbox_removed_without_disabling_existing_bot_submission(client, factory):
+    from mcad.models import TelegramMissedEvent
+
+    reply = command(factory, 99, "/missed https://example.test/unverified-report")
+    assert "Saved for review" in reply[1]
+    with factory() as session:
+        row = session.scalar(select(TelegramMissedEvent).where(TelegramMissedEvent.update_id == 99))
+        assert row.source_url == "https://example.test/unverified-report"
+    assert client.get(f"{URL}/missed-events", headers=ADMIN).status_code == 404
+    assert status(client)["configured"] is True
+
+
 def test_open_by_default_preserves_configured_subscriber_and_no_implicit_opt_in(client):
     initial = status(client)
     assert initial["configured"] is True and initial["testChatConfigured"] is True
