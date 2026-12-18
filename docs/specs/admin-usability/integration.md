@@ -29,6 +29,10 @@ Reviewable commits:
 4. Explain Telegram audiences and delivery configuration without changing alerts.
 5. Present a read-only inbox for saved missed-event submissions (subsequently
    withdrawn in favor of the existing manual incident editor).
+6. Remove the branch-only inbox, its API and frontend data client while preserving
+   main’s Telegram submission command and table.
+7. Separate connection and alerts from user access, make mode choices explicit,
+   and retain every existing action and permission guard.
 
 The scope, acceptance checks and verification boundaries are recorded in
 [plan.md](plan.md). Further work should be separate: evaluate live AI accuracy

@@ -20,6 +20,8 @@ let TelegramAccess;
 let telegramEditorPreview;
 let DeliveryHistory;
 let NotificationRouting;
+let TelegramOverview;
+let TelegramViews;
 let isTelegramUserId;
 
 before(async () => {
@@ -34,7 +36,7 @@ before(async () => {
     "/src/components/AIMonitorSettings.jsx",
   ));
   ({ UsagePanel } = await server.ssrLoadModule("/src/components/UsagePanel.jsx"));
-  ({ TelegramAccess, telegramEditorPreview, DeliveryHistory, NotificationRouting, isTelegramUserId } = await server.ssrLoadModule("/src/components/TelegramSettings.jsx"));
+  ({ TelegramAccess, telegramEditorPreview, DeliveryHistory, NotificationRouting, TelegramOverview, TelegramViews, isTelegramUserId } = await server.ssrLoadModule("/src/components/TelegramSettings.jsx"));
 });
 
 after(async () => { await server?.close(); });
@@ -550,13 +552,60 @@ test("Telegram routing explains configured audiences without claiming delivery",
   assert.match(listed, /Incident details/);
   assert.match(listed, /Listed editors/);
   assert.match(listed, /Listed, subscribed editors receive private review cards/);
-  assert.match(listed, /not a subscriber broadcast/);
   assert.doesNotMatch(listed, /early alerts/);
   const legacy = view({messageFormat: "link", reviewConfigured: false, testChatConfigured: false, deliveryEnabled: false});
   assert.match(legacy, /Source link/);
   assert.match(legacy, /early alerts/);
-  assert.match(legacy, /Automatic delivery is disabled/);
-  assert.match(legacy, /Test destination/);
   assert.match(view({reviewConfigured: true}), /Private review chat/);
   assert.match(view({}), /Not reported/);
+});
+
+
+test("Telegram overview makes the test explicit, not a broadcast or proof of receipt", () => {
+  const status = { configured: true, pollingEnabled: false, deliveryEnabled: false, testChatConfigured: true,
+    activeSubscribers: 3, access: { eligibleSubscribers: 2 }, pendingDeliveries: 0 };
+  const view = (options = {}) => renderToStaticMarkup(createElement(TelegramOverview, { status, ...options }));
+  const configured = view();
+  assert.match(configured, /Token configured/);
+  assert.doesNotMatch(configured, /Identity verified/);
+  assert.match(configured, /Check bot/);
+  assert.match(configured, /Send test message/);
+  assert.match(configured, /not a subscriber broadcast/);
+  assert.match(configured, /Automatic delivery is disabled/);
+  assert.match(configured, /Eligible subscribers<\/dt><dd>2/);
+  assert.match(configured, /Pending alerts<\/dt><dd>0/);
+  assert.match(view({sent: true}), /Telegram accepted the test message. Check the configured test chat to confirm receipt/);
+  const blocked = view({bot: {username: "test_bot", webhookConfigured: true, pendingUpdates: 2}});
+  assert.match(blocked, /Blocked by webhook/);
+  assert.match(blocked, /Identity verified/);
+  assert.match(blocked, /@test_bot/);
+  const missing = view({status: { configured: false, testChatConfigured: false }});
+  assert.match(missing, /TELEGRAM_BOT_TOKEN/);
+  assert.match(missing, /TELEGRAM_CHAT_ID/);
+  assert.match(missing, /disabled="">Check bot/);
+  assert.match(missing, /disabled="">Send test message/);
+  assert.match(missing, /Pending alerts<\/dt><dd>Not reported/);
+  const busy = view({busy: "test"});
+  assert.match(busy, /disabled="">Check bot/);
+  assert.match(busy, /disabled="">Sending test/);
+  assert.match(view({checkError: "Check failed", testError: "Test failed"}), /Check failed.*Test failed/);
+});
+
+test("Telegram views are named, keep both panels mounted and do not show the removed inbox", () => {
+  const view = selected => renderToStaticMarkup(createElement(TelegramViews, { view: selected,
+    overview: createElement("p", null, "Overview contents"), access: createElement("p", null, "Access draft contents") }));
+  const overview = view("overview");
+  assert.match(overview, /aria-pressed="true" aria-controls="telegram-overview"/);
+  assert.match(overview, /id="telegram-users" hidden=""/);
+  assert.match(overview, /Access draft contents/);
+  const access = view("access");
+  assert.match(access, /aria-pressed="true" aria-controls="telegram-users"/);
+  assert.match(access, /id="telegram-overview" hidden=""/);
+  assert.match(access, /Overview contents/);
+  assert.doesNotMatch(access, /Missed event links/);
+  const policy = accessView(false, ["101"]);
+  assert.match(policy, /All subscribers/);
+  assert.match(policy, /Listed users only/);
+  assert.match(policy, /type="radio" name="telegram-access-mode" checked=""/);
+  assert.match(policy, /Unsaved changes|Saved settings/);
 });

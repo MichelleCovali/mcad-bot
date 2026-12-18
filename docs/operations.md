@@ -50,26 +50,28 @@ workers and both paid AI switches off by default in test.
 
 ## Telegram subscriber access
 
-Open **Administration → Telegram** as an administrator. **Check bot** reads the
+Open **Administration → Telegram → Connection & alerts** as an administrator. **Check bot** reads the
 bot identity and webhook status without sending a message. If polling is blocked
 by a webhook, check which service owns it before changing the configuration.
 **Send test message** contacts the configured test chat only. Use it only when
 the recipient expects a test.
 
-1. Keep access **Open** while preparing the list. Ask the person to send
+Open **Users & access** to manage the access policy.
+
+1. Keep **All subscribers** (open mode) selected while preparing the list. Ask the person to send
    `/id` in a private conversation with the bot. Enter their numeric user ID and
    select **Add ID**, or select **Add to list** beside an existing subscriber.
    The list accepts up to 500 distinct personal IDs.
 2. Select **Save access**. Adding an ID grants eligibility only. New recipients
    still send `/subscribe` privately. Anyone can opt out with `/unsubscribe`.
-3. To limit subscriber alerts, enable **Only send alerts to allowed user IDs**.
+3. To limit subscriber alerts, select **Listed users only** (restricted mode).
    Check the projected audience and select **Save access**. Groups and channels
    are excluded in restricted mode. An empty restricted list pauses all subscriber
    alerts. If a colleague saved first, reload and review their changes before saving.
 
 While restricted, removing an ID and saving cancels outstanding subscriber alerts
 for that ID. Telegram may already have accepted an in-flight message. To restore
-future alerts, add the ID again or return to **Open** and save. Subscription choices
+future alerts, add the ID again or return to **All subscribers** and save. Subscription choices
 are preserved and cancelled alerts are never replayed. The private review chat,
 moderation permissions and explicit test destination remain separate.
 

@@ -18,7 +18,10 @@ No database migration is needed.
    full usage view and background request recovery, preserve drafts and controls.
 4. Clarify who receives alerts, selected message format, configured vs tested
    connection, editor permissions and single-chat test destination. Retain all
-   existing access controls and configuration.
+   existing access controls and configuration. Organize Telegram into
+   Connection & alerts and Users & access views, with the test action visible
+   alongside bot diagnostics and explicit open/restricted mode choices. Keep
+   access edits mounted when users switch views.
 5. Keep the existing manual incident editor for verified additions; retire the
    branch-only read-only missed-event inbox and its API. Preserve the existing
    Telegram command, stored submissions and migrations.
@@ -34,10 +37,12 @@ No database migration is needed.
 - [x] Verify removal of the branch-only inbox without changing bot submissions,
   notification behavior or schema (54 targeted backend tests and 80 frontend
   tests passed). The full incident creation regression suite is checked below.
-- [x] Full isolated backend and frontend suites, build and Sites checks run.
-- [ ] Browser walkthrough (desktop/mobile); the local Chromium executable was
-  unavailable and the browser download was blocked. Visual and interaction
-  acceptance checks remain for the operator.
+- [x] Original full isolated backend and frontend suites, build and Sites checks run.
+- [x] Verify the revised Telegram render states, mode choices, connection and test gates,
+  retained permissions and full regression suite, including manual incident creation.
+- [ ] Browser walkthrough (desktop/mobile); Chromium binary and Playwright were
+  unavailable in the local environment. Visual and interaction acceptance checks
+  remain for the operator.
 
 ## Historical isolated verification results (before inbox removal)
 
@@ -55,3 +60,20 @@ was available, so no successful browser walkthrough or screenshot is claimed.
 No live Telegram, paid AI, PostgreSQL, private workbook, or Docker/container
 test was performed. These results do not prove worldwide discovery recall.
 Use the Windows guide and CI before merge.
+
+
+## Follow-up verification (inbox removal and Telegram usability)
+
+- Isolated backend: **581 passed**, 16 opt-in skipped, 23 subtests passed,
+  eight existing dependency warnings. The original bot submission is still saved,
+  and the retired admin endpoint returns 404. Original manual incident creation,
+  notification and access regression tests remain green.
+- Frontend: **82 passed**. Static rendered-state checks cover the missing-token,
+  disabled-worker, test result, webhook and busy states; explicit access mode
+  choices; both view panels staying mounted; and absence of the removed inbox.
+- Production build and all four Sites checks passed; the local isolated API
+  returned health 200 and served `/admin` with HTTP 200.
+- Still required: actual desktop/mobile interaction check including switching
+  views with a partially edited access list, keyboard navigation, and confirming
+  receipt of a dedicated test bot message. No live Telegram, paid AI, Postgres,
+  private workbook or container test was performed in this follow-up.

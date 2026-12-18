@@ -75,8 +75,10 @@ Network panel. Verify the JavaScript asset responds with JavaScript MIME type.
 - Open AI discovery; a disabled server must not permit running a search.
   Inspect recent run and source-check records and cost estimates without
   activating research.
-- Open Telegram; inspect subscriber/editor access and delivery history.
-  A configured credential is not proof of delivery.
+- Open Telegram → **Connection & alerts** for bot diagnostics, a test message,
+  saved audience counts and delivery history. Open **Users & access** to inspect
+  or explicitly save the subscriber policy and editor permissions. Switching
+  views retains unsaved access edits. A configured credential is not proof of delivery.
 - To send a real *connection test*, use a dedicated test bot and private
   personal chat ID in `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, then
   restart the backend. Keep workers disabled. Press **Check bot**, then

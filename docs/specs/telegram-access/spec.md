@@ -7,7 +7,7 @@ The requested scope is to identify the notification bot and let site administrat
 - Apply policy when subscribing, queueing and sending both supported research alerts and approved publications. Block unsent subscriber alerts on revocation. Keep prior messages, subscription preferences, private editorial review and the explicit test destination separate. A message already submitted to Telegram cannot be recalled.
 - An explicit admin check identifies the configured bot and checks for a webhook using read-only Telegram calls. Do not fetch updates, expose secrets, send messages, change polling or start research while managing access.
 
-The Telegram controls have their own administrator-only sidebar page in the existing MCAD visual style. Preserve AI discovery and workbook import, separate bot diagnostics from sending a test, and show the audience before saving. Keep the controls usable with a keyboard and on narrow screens.
+The Telegram controls have their own administrator-only sidebar page in the existing MCAD visual style. **Connection & alerts** places the explicit diagnostic and test actions first, then saved audience counts, routing and delivery history. **Users & access** provides explicit open/restricted mode choices, the existing subscriber/editor ID controls and confirmation before new editor grants. Switching views keeps unsaved access edits mounted. Preserve AI discovery, workbook import and notification behavior. Keep the controls usable with a keyboard and on narrow screens.
 
 For the notification diagnosis, distinguish Telegram accepting messages from the bot being configured. Show aggregate delivery outcomes from the two stored alert queues, independent of the test action. These records do not establish that a recipient read a message.
 
