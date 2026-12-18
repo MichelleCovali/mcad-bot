@@ -1,0 +1,612 @@
+diff --git a/docs/local-testing.md b/docs/local-testing.md
+index ccf1258000879ab9c964a2d5549c9c71039259ab..3cd0e9ee5fade9e0b1b629642cf027b6d5f55824 100644
+--- a/docs/local-testing.md
++++ b/docs/local-testing.md
+@@ -75,8 +75,10 @@ Network panel. Verify the JavaScript asset responds with JavaScript MIME type.
+ - Open AI discovery; a disabled server must not permit running a search.
+   Inspect recent run and source-check records and cost estimates without
+   activating research.
+-- Open Telegram; inspect subscriber/editor access and delivery history.
+-  A configured credential is not proof of delivery.
++- Open Telegram → **Connection & alerts** for bot diagnostics, a test message,
++  saved audience counts and delivery history. Open **Users & access** to inspect
++  or explicitly save the subscriber policy and editor permissions. Switching
++  views retains unsaved access edits. A configured credential is not proof of delivery.
+ - To send a real *connection test*, use a dedicated test bot and private
+   personal chat ID in `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, then
+   restart the backend. Keep workers disabled. Press **Check bot**, then
+diff --git a/docs/operations.md b/docs/operations.md
+index 09cb83f5bd6f9996c1a84b037cacb67afbb36e64..4fb3677e025c779cd6d861c97df9cc9e791a769d 100644
+--- a/docs/operations.md
++++ b/docs/operations.md
+@@ -50,26 +50,28 @@ workers and both paid AI switches off by default in test.
+ 
+ ## Telegram subscriber access
+ 
+-Open **Administration → Telegram** as an administrator. **Check bot** reads the
++Open **Administration → Telegram → Connection & alerts** as an administrator. **Check bot** reads the
+ bot identity and webhook status without sending a message. If polling is blocked
+ by a webhook, check which service owns it before changing the configuration.
+ **Send test message** contacts the configured test chat only. Use it only when
+ the recipient expects a test.
+ 
+-1. Keep access **Open** while preparing the list. Ask the person to send
++Open **Users & access** to manage the access policy.
++
++1. Keep **All subscribers** (open mode) selected while preparing the list. Ask the person to send
+    `/id` in a private conversation with the bot. Enter their numeric user ID and
+    select **Add ID**, or select **Add to list** beside an existing subscriber.
+    The list accepts up to 500 distinct personal IDs.
+ 2. Select **Save access**. Adding an ID grants eligibility only. New recipients
+    still send `/subscribe` privately. Anyone can opt out with `/unsubscribe`.
+-3. To limit subscriber alerts, enable **Only send alerts to allowed user IDs**.
++3. To limit subscriber alerts, select **Listed users only** (restricted mode).
+    Check the projected audience and select **Save access**. Groups and channels
+    are excluded in restricted mode. An empty restricted list pauses all subscriber
+    alerts. If a colleague saved first, reload and review their changes before saving.
+ 
+ While restricted, removing an ID and saving cancels outstanding subscriber alerts
+ for that ID. Telegram may already have accepted an in-flight message. To restore
+-future alerts, add the ID again or return to **Open** and save. Subscription choices
++future alerts, add the ID again or return to **All subscribers** and save. Subscription choices
+ are preserved and cancelled alerts are never replayed. The private review chat,
+ moderation permissions and explicit test destination remain separate.
+ 
+diff --git a/docs/specs/admin-usability/integration.md b/docs/specs/admin-usability/integration.md
+index 333b2cc8a7e4101083f4447c405758736c3b730b..499971a0ee68aec5d7bb4acadc96755d5b907cca 100644
+--- a/docs/specs/admin-usability/integration.md
++++ b/docs/specs/admin-usability/integration.md
+@@ -29,6 +29,10 @@ Reviewable commits:
+ 4. Explain Telegram audiences and delivery configuration without changing alerts.
+ 5. Present a read-only inbox for saved missed-event submissions (subsequently
+    withdrawn in favor of the existing manual incident editor).
++6. Remove the branch-only inbox, its API and frontend data client while preserving
++   main’s Telegram submission command and table.
++7. Separate connection and alerts from user access, make mode choices explicit,
++   and retain every existing action and permission guard.
+ 
+ The scope, acceptance checks and verification boundaries are recorded in
+ [plan.md](plan.md). Further work should be separate: evaluate live AI accuracy
+diff --git a/docs/specs/admin-usability/plan.md b/docs/specs/admin-usability/plan.md
+index 7fb921b579f82c1d0c3b5c731e7bfc0fbb81b25c..5a43d7c0e52eafa2499f3dfa4c877d03b464f524 100644
+--- a/docs/specs/admin-usability/plan.md
++++ b/docs/specs/admin-usability/plan.md
+@@ -18,7 +18,10 @@ No database migration is needed.
+    full usage view and background request recovery, preserve drafts and controls.
+ 4. Clarify who receives alerts, selected message format, configured vs tested
+    connection, editor permissions and single-chat test destination. Retain all
+-   existing access controls and configuration.
++   existing access controls and configuration. Organize Telegram into
++   Connection & alerts and Users & access views, with the test action visible
++   alongside bot diagnostics and explicit open/restricted mode choices. Keep
++   access edits mounted when users switch views.
+ 5. Keep the existing manual incident editor for verified additions; retire the
+    branch-only read-only missed-event inbox and its API. Preserve the existing
+    Telegram command, stored submissions and migrations.
+@@ -34,10 +37,12 @@ No database migration is needed.
+ - [x] Verify removal of the branch-only inbox without changing bot submissions,
+   notification behavior or schema (54 targeted backend tests and 80 frontend
+   tests passed). The full incident creation regression suite is checked below.
+-- [x] Full isolated backend and frontend suites, build and Sites checks run.
+-- [ ] Browser walkthrough (desktop/mobile); the local Chromium executable was
+-  unavailable and the browser download was blocked. Visual and interaction
+-  acceptance checks remain for the operator.
++- [x] Original full isolated backend and frontend suites, build and Sites checks run.
++- [x] Verify the revised Telegram render states, mode choices, connection and test gates,
++  retained permissions and full regression suite, including manual incident creation.
++- [ ] Browser walkthrough (desktop/mobile); Chromium binary and Playwright were
++  unavailable in the local environment. Visual and interaction acceptance checks
++  remain for the operator.
+ 
+ ## Historical isolated verification results (before inbox removal)
+ 
+@@ -55,3 +60,20 @@ was available, so no successful browser walkthrough or screenshot is claimed.
+ No live Telegram, paid AI, PostgreSQL, private workbook, or Docker/container
+ test was performed. These results do not prove worldwide discovery recall.
+ Use the Windows guide and CI before merge.
++
++
++## Follow-up verification (inbox removal and Telegram usability)
++
++- Isolated backend: **581 passed**, 16 opt-in skipped, 23 subtests passed,
++  eight existing dependency warnings. The original bot submission is still saved,
++  and the retired admin endpoint returns 404. Original manual incident creation,
++  notification and access regression tests remain green.
++- Frontend: **82 passed**. Static rendered-state checks cover the missing-token,
++  disabled-worker, test result, webhook and busy states; explicit access mode
++  choices; both view panels staying mounted; and absence of the removed inbox.
++- Production build and all four Sites checks passed; the local isolated API
++  returned health 200 and served `/admin` with HTTP 200.
++- Still required: actual desktop/mobile interaction check including switching
++  views with a partially edited access list, keyboard navigation, and confirming
++  receipt of a dedicated test bot message. No live Telegram, paid AI, Postgres,
++  private workbook or container test was performed in this follow-up.
+diff --git a/docs/specs/telegram-access/spec.md b/docs/specs/telegram-access/spec.md
+index beda0450f3a3d3b91ac160d7bbbb18596ec9049d..567bf6609ce40a34b687c797427dadaac9261700 100644
+--- a/docs/specs/telegram-access/spec.md
++++ b/docs/specs/telegram-access/spec.md
+@@ -7,7 +7,7 @@ The requested scope is to identify the notification bot and let site administrat
+ - Apply policy when subscribing, queueing and sending both supported research alerts and approved publications. Block unsent subscriber alerts on revocation. Keep prior messages, subscription preferences, private editorial review and the explicit test destination separate. A message already submitted to Telegram cannot be recalled.
+ - An explicit admin check identifies the configured bot and checks for a webhook using read-only Telegram calls. Do not fetch updates, expose secrets, send messages, change polling or start research while managing access.
+ 
+-The Telegram controls have their own administrator-only sidebar page in the existing MCAD visual style. Preserve AI discovery and workbook import, separate bot diagnostics from sending a test, and show the audience before saving. Keep the controls usable with a keyboard and on narrow screens.
++The Telegram controls have their own administrator-only sidebar page in the existing MCAD visual style. **Connection & alerts** places the explicit diagnostic and test actions first, then saved audience counts, routing and delivery history. **Users & access** provides explicit open/restricted mode choices, the existing subscriber/editor ID controls and confirmation before new editor grants. Switching views keeps unsaved access edits mounted. Preserve AI discovery, workbook import and notification behavior. Keep the controls usable with a keyboard and on narrow screens.
+ 
+ For the notification diagnosis, distinguish Telegram accepting messages from the bot being configured. Show aggregate delivery outcomes from the two stored alert queues, independent of the test action. These records do not establish that a recipient read a message.
+ 
+diff --git a/frontend/AGENTS.md b/frontend/AGENTS.md
+index 61784872f71ab6fba03a33a58f22f0b36f1b6b0a..ada6a46c20533e417ee875cc71bc434e92167dc8 100644
+--- a/frontend/AGENTS.md
++++ b/frontend/AGENTS.md
+@@ -13,3 +13,5 @@ Use the private MCAD workbook's structure for incident data. Preserve the curren
+ Keep incident type and country filters visible on both the map and list. Both views use the same search and filter selections.
+ 
+ Make the administration and sign-in pages look like part of MCAD. The administration workspace uses the public site’s navy and blue identity, a grouped sidebar, and a compact white header. The MCAD name is not a link. Public incident map, in the header, is the only control that leaves administration. Overview is a status summary; the sidebar is how you open each area. Keep every existing admin destination, field, and action. Do not let the public site’s mobile header rules stretch the administration header. Explain status, configuration, and human decisions visually instead of removing detail. The public incident map uses the same white header, navy, blue, and type sizes as administration. The map fills the page, with search and the type and country filters kept visible. Overview shows administrators a spend chart for recent runs. AI discovery keeps the full usage view: today’s allowance, spend against the daily warning, that chart, and the table of drafts, searches, and tokens. Missing estimates stay unmarked rather than shown as zero.
++
++Keep Telegram administration focused on connection, tests, notification routing, delivery history, and user permissions. Use separate Connection & alerts and Users & access views with drafts retained; do not introduce a separate missed-event inbox when the existing manual incident editor is sufficient. Preserve the original bot commands and workflows.
+diff --git a/frontend/src/components/TelegramSettings.jsx b/frontend/src/components/TelegramSettings.jsx
+index 7603e5deefc2747d9e83f1e8503609e89ea5ca06..f4194d658e286670e987a7a1ad48b11d3bf9aff7 100644
+--- a/frontend/src/components/TelegramSettings.jsx
++++ b/frontend/src/components/TelegramSettings.jsx
+@@ -17,7 +17,7 @@ export function telegramEditorPreview(access, ids) {
+   };
+ }
+ 
+-export function TelegramAccess({ access, activeSubscribers, reviewListedUsers = false, reviewConfigured, client, onSaved, onReload }) {
++export function TelegramAccess({ access, activeSubscribers, reviewListedUsers = false, reviewConfigured, client, onSaved, onReload, reloadDisabled = false }) {
+   const [restricted, setRestricted] = useState(access.restricted);
+   const [ids, setIds] = useState(access.allowedUserIds);
+   const [input, setInput] = useState("");
+@@ -78,13 +78,19 @@ export function TelegramAccess({ access, activeSubscribers, reviewListedUsers =
+       <span className="workspace-muted">{changed ? "Unsaved changes" : "Saved settings"}</span>
+     </div>
+     <fieldset disabled={busy || stale}>
+-      <label className="monitor-toggle telegram-switch">
+-        <input type="checkbox" checked={restricted} onChange={event => {
+-          edit();
+-          setRestricted(event.target.checked);
+-        }} />
+-        {editors ? "Limit publication alerts to listed users" : "Only send alerts to allowed user IDs"}
+-      </label>
++      <fieldset className="telegram-mode">
++        <legend>Who receives subscriber alerts?</legend>
++        <div className="telegram-mode-options">
++          <label className={`telegram-mode-option${!restricted ? " is-selected" : ""}`}>
++            <input type="radio" name="telegram-access-mode" checked={!restricted} onChange={() => { edit(); setRestricted(false); }} />
++            <span><strong>All subscribers</strong><small>Anyone who subscribes can receive alerts.</small></span>
++          </label>
++          <label className={`telegram-mode-option${restricted ? " is-selected" : ""}`}>
++            <input type="radio" name="telegram-access-mode" checked={restricted} onChange={() => { edit(); setRestricted(true); }} />
++            <span><strong>Listed users only</strong><small>Limit alerts to subscribed personal IDs on the list.</small></span>
++          </label>
++        </div>
++      </fieldset>
+       <div className={`status-callout ${restricted && !eligible ? "is-warning" : "is-neutral"}`} role="status">
+         <div>
+           <strong>{changed ? "After saving" : "Current access"} · {restricted ? "Restricted" : "Open"} · {eligible} of {activeSubscribers} eligible{editors && " for publication alerts"}</strong>
+@@ -99,7 +105,10 @@ export function TelegramAccess({ access, activeSubscribers, reviewListedUsers =
+       {editors && <p id="telegram-editor-rights" className="admin-help">
+         <strong>Editors can publish incidents.</strong> Once subscribed, listed users can accept or reject drafts even in open mode. Accept publishes an eligible report.
+       </p>}
+-      <p className="admin-help">Users can find their number with <code>/id</code> in a private chat, then use <code>/subscribe</code> or <code>/unsubscribe</code>.</p>
++      <div className="telegram-user-heading">
++        <h3>{editors ? "Manage editor IDs" : "Manage allowed IDs"}</h3>
++        <p className="admin-help">Users can find their number with <code>/id</code> in a private chat, then use <code>/subscribe</code> or <code>/unsubscribe</code>.</p>
++      </div>
+       <form className="workspace-inline-form" onSubmit={event => { event.preventDefault(); add(pendingId); }}>
+         <label>{editors ? "Editor’s Telegram user ID" : "Telegram user ID"}
+           <input type="text" inputMode="numeric" placeholder="Enter a numeric ID" autoComplete="off" disabled={full && !pendingId}
+@@ -154,7 +163,7 @@ export function TelegramAccess({ access, activeSubscribers, reviewListedUsers =
+       <button type="button" className="primary-action" disabled={!canSave} onClick={save}>
+         {busy ? "Saving…" : needsConfirmation ? "Save editor access" : "Save access"}
+       </button>
+-      <button type="button" className="secondary-action" disabled={busy} onClick={onReload}>
++      <button type="button" className="secondary-action" disabled={busy || reloadDisabled} onClick={onReload}>
+         {stale || changed || pendingId ? "Discard edits and reload" : "Refresh subscribers"}
+       </button>
+     </div>
+@@ -199,12 +208,7 @@ export function NotificationRouting({ status }) {
+           : "Review drafts in the web queue. Telegram review requires the server's review configuration, bot, background workers and polling."}
+           {" "}Publication requires two independent sources. Uncertain or related drafts can require further web review.</dd>
+       </div>
+-      <div>
+-        <dt>Test destination <span className={`status-badge ${status.testChatConfigured ? "is-success" : "is-warning"}`}>{status.testChatConfigured ? "Configured" : "Missing"}</span></dt>
+-        <dd>The test sends one labelled message to the server's configured test chat. It is not a subscriber broadcast or an editorial decision.</dd>
+-      </div>
+     </dl>
+-    {status.deliveryEnabled === false && <p className="admin-help">Automatic delivery is disabled on this server. A single-chat connection test can still work.</p>}
+     <details className="workspace-disclosure">
+       <summary>Server configuration</summary>
+       <p className="admin-help">Set <code>TELEGRAM_MESSAGE_FORMAT</code> to <code>link</code> or <code>rich</code> on the server. These are alternative formats, not two alerts. <code>TELEGRAM_CHAT_ID</code> is the test destination and may also seed a subscriber. For editorial review, use <code>TELEGRAM_REVIEW_LISTED_USERS</code> or the private review chat and reviewer IDs. Restart the backend after changes; never share the bot token.</p>
+@@ -212,8 +216,91 @@ export function NotificationRouting({ status }) {
+   </section>;
+ }
+ 
++// Connection and delivery are separate: configuration is not a successful check,
++// and a successful check is not proof of receipt in a Telegram chat.
++export function TelegramOverview({ status, bot, busy = "", checkError, testError, sent, onCheck, onTest }) {
++  const webhook = Boolean(bot?.webhookConfigured);
++  return <div className="telegram-overview">
++    <div className="telegram-quick-actions">
++      <section className="workspace-card telegram-section telegram-connection" aria-labelledby="telegram-connection-heading">
++        <div className="telegram-card-heading">
++          <div className="telegram-bot">
++            <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
++              <circle cx="20" cy="20" r="20" fill="var(--primary-light)" />
++              <path d="M30 10L10 19l8 3 3 8 9-20ZM18 22l12-12" fill="none" stroke="var(--primary)" strokeWidth="2" strokeLinejoin="round" />
++            </svg>
++            <div>
++              <h2 id="telegram-connection-heading">Bot connection</h2>
++              <span className="workspace-muted">{bot ? `@${bot.username}` : "Notification bot"}</span>
++            </div>
++          </div>
++          <span className={`status-badge ${bot ? "is-success" : status.configured ? "is-neutral" : "is-warning"}`}>
++            {bot ? "Identity verified" : status.configured ? "Token configured" : "Token missing"}
++          </span>
++        </div>
++        <dl className="telegram-connection-facts">
++          <div><dt>Bot commands (polling)</dt><dd className={`status-badge ${status.pollingEnabled && !webhook ? "is-success" : "is-warning"}`}>
++            {webhook ? "Blocked by webhook" : status.pollingEnabled ? "Enabled" : "Disabled"}
++          </dd></div>
++          <div><dt>Automatic delivery</dt><dd className={`status-badge ${status.deliveryEnabled ? "is-success" : "is-neutral"}`}>{status.deliveryEnabled == null ? "Not reported" : status.deliveryEnabled ? "Enabled" : "Disabled"}</dd></div>
++        </dl>
++        <p className="admin-help">{!status.configured ? <>Set <code>TELEGRAM_BOT_TOKEN</code> on the server and restart the backend.</>
++          : "Check the bot identity and look for a webhook without sending a message."}</p>
++        {checkError && <p className="inline-error" role="alert">{checkError}</p>}
++        {bot && <p className={webhook ? "status-callout is-warning" : "success-message"} role="status">
++          {webhook ? "A webhook is active. MCAD cannot poll for commands until it is removed." : "Telegram responded. No webhook is configured."}
++          {" "}{bot.pendingUpdates} pending updates.
++        </p>}
++        <button type="button" className="secondary-action" onClick={onCheck} disabled={Boolean(busy) || !status.configured}>
++          {busy === "check" ? "Checking…" : "Check bot"}
++        </button>
++      </section>
++      <section className="workspace-card telegram-section telegram-test" aria-labelledby="telegram-test-heading">
++        <div className="telegram-card-heading">
++          <h2 id="telegram-test-heading">Test notification</h2>
++          <span className={`status-badge ${status.testChatConfigured ? "is-success" : "is-warning"}`}>{status.testChatConfigured ? "Test chat configured" : "Test chat missing"}</span>
++        </div>
++        <p className="admin-help">{status.testChatConfigured
++          ? "Send one labelled message to the configured test chat. Check Telegram to confirm receipt."
++          : <>Set <code>TELEGRAM_CHAT_ID</code> on the server and restart the backend to send a test.</>}</p>
++        <div className="telegram-test-note">This is not a subscriber broadcast. No AI search or incident publication. Limited to one test per minute.</div>
++        {status.deliveryEnabled === false && <p className="admin-help">Automatic delivery is disabled. A single-chat connection test can still work.</p>}
++        {testError && <p className="inline-error" role="alert">{testError}</p>}
++        {sent && <p className="success-message" role="status">Telegram accepted the test message. Check the configured test chat to confirm receipt.</p>}
++        <button type="button" className="primary-action" onClick={onTest} disabled={Boolean(busy) || !status.configured || !status.testChatConfigured}>
++          {busy === "test" ? "Sending test…" : "Send test message"}
++        </button>
++      </section>
++    </div>
++    <section className="workspace-card telegram-section telegram-audience" aria-label="Saved subscriber and queue counts">
++      <dl className="telegram-totals telegram-audience-totals">
++        <div><dt>Active subscriptions</dt><dd>{status.activeSubscribers ?? "Not reported"}</dd></div>
++        <div><dt>Eligible subscribers</dt><dd>{status.access?.eligibleSubscribers ?? "Not reported"}</dd></div>
++        <div><dt>Pending alerts</dt><dd>{status.pendingDeliveries ?? "Not reported"}</dd></div>
++      </dl>
++      <p className="admin-help">Saved access policy; eligibility does not confirm delivery.</p>
++    </section>
++    <NotificationRouting status={status} />
++    {status.deliveryHistory && <DeliveryHistory history={status.deliveryHistory} />}
++  </div>;
++}
++
++// Keep both views mounted so switching sections never drops an unsaved access draft.
++export function TelegramViews({ view, setView, overview, access }) {
++  return <>
++    <div className="telegram-views" role="group" aria-label="Telegram settings views">
++      <button type="button" className="secondary-action" aria-pressed={view === "overview"} aria-controls="telegram-overview" onClick={() => setView("overview")}>Connection &amp; alerts</button>
++      <button type="button" className="secondary-action" aria-pressed={view === "access"} aria-controls="telegram-users" onClick={() => setView("access")}>Users &amp; access</button>
++    </div>
++    <div className="telegram-view" id="telegram-overview" hidden={view !== "overview"}>{overview}</div>
++    <div className="telegram-view" id="telegram-users" hidden={view !== "access"}>{access}</div>
++  </>;
++}
++
+ export function TelegramSettings({ client }) {
+   const [status, setStatus] = useState(null);
++  const [view, setView] = useState("overview");
++  const [checkError, setCheckError] = useState("");
+   const [bot, setBot] = useState(null);
+   const [busy, setBusy] = useState("");
+   const [error, setError] = useState("");
+@@ -233,7 +320,9 @@ export function TelegramSettings({ client }) {
+ 
+   function reload() {
+     setError("");
++    setCheckError("");
+     setTestError("");
++    setBot(null);
+     setStatus(null);
+     setSent(false);
+     setAttempt(attempt + 1);
+@@ -244,7 +333,7 @@ export function TelegramSettings({ client }) {
+     setBusy(action);
+     try {
+       if (action === "check") {
+-        setError("");
++        setCheckError("");
+         setBot(null);
+         setBot(await client.checkTelegram());
+       } else if (action === "test") {
+@@ -255,7 +344,7 @@ export function TelegramSettings({ client }) {
+       }
+     } catch (failure) {
+       if (action === "test") setTestError(failure.message);
+-      else setError(failure.message);
++      else setCheckError(failure.message);
+     }
+     finally { setBusy(""); }
+   }
+@@ -273,54 +362,11 @@ export function TelegramSettings({ client }) {
+     {error && <p className="inline-error" role="alert">{error}</p>}
+     {!status && (error ? <button className="secondary-action" type="button" onClick={reload}>Retry</button>
+       : <p className="workspace-muted" role="status">Loading Telegram settings…</p>)}
+-    {status && <>
+-      <section className="workspace-card telegram-connection" aria-label="Bot connection">
+-        <div className="telegram-bot">
+-          <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+-            <circle cx="20" cy="20" r="20" fill="var(--primary-light)" />
+-            <path d="M30 10L10 19l8 3 3 8 9-20ZM18 22l12-12" fill="none" stroke="var(--primary)" strokeWidth="2" strokeLinejoin="round" />
+-          </svg>
+-          <div>
+-            <h2>{bot ? `@${bot.username}` : "Notification bot"}</h2>
+-            <span className="workspace-muted">{bot ? "Identity verified" : status.configured ? "Token configured" : "Token missing"}</span>
+-          </div>
+-        </div>
+-        <dl>
+-          <div><dt>Polling</dt><dd className={`status-badge ${status.pollingEnabled && !bot?.webhookConfigured ? "is-success" : "is-warning"}`}>
+-            {bot?.webhookConfigured ? "Blocked" : status.pollingEnabled ? "Enabled" : "Disabled"}
+-          </dd></div>
+-          <div><dt>Delivery worker</dt><dd className={`status-badge ${status.deliveryEnabled ? "is-success" : "is-neutral"}`}>{status.deliveryEnabled == null ? "Not reported" : status.deliveryEnabled ? "Enabled" : "Disabled"}</dd></div>
+-          <div><dt>Subscriptions</dt><dd>{status.activeSubscribers}</dd></div>
+-          <div><dt>Pending alerts</dt><dd>{status.pendingDeliveries}</dd></div>
+-        </dl>
+-        <button type="button" className="secondary-action" title="Check bot identity without sending a message" onClick={() => run("check")} disabled={Boolean(busy) || !status.configured}>
+-          {busy === "check" ? "Checking…" : "Check bot"}
+-        </button>
+-        {bot && <p className={bot.webhookConfigured ? "status-callout is-warning" : "workspace-muted"} role="status">
+-          {bot.webhookConfigured ? "A webhook is active. MCAD cannot poll for commands until it is removed." : "Telegram responded. No webhook is configured."}
+-          {" "}{bot.pendingUpdates} pending updates. This check sends no messages.
+-        </p>}
+-      </section>
+-      <div className="telegram-layout">
+-        {status.access ? <TelegramAccess access={status.access} activeSubscribers={status.activeSubscribers} client={client}
+-          reviewListedUsers={status.reviewListedUsers} reviewConfigured={status.reviewConfigured} onSaved={saved} onReload={reload} />
+-          : <p className="workspace-card workspace-muted">Access settings are unavailable on this server.</p>}
+-        <div className="workspace-stack telegram-tools">
+-          {status.deliveryHistory && <DeliveryHistory history={status.deliveryHistory} />}
+-          <NotificationRouting status={status} />
+-          <section className="workspace-card telegram-section" aria-labelledby="telegram-test-heading">
+-            <h2 id="telegram-test-heading">Test notification</h2>
+-            <p className="admin-help">{status.testChatConfigured
+-              ? "Send one message to the configured test chat only. No AI search or publication. Limited to one test per minute."
+-              : "Configure the test chat ID on the server to send a separate test message."}</p>
+-            {testError && <p className="inline-error" role="alert">{testError}</p>}
+-            {sent && <p className="success-message" role="status">Telegram accepted the test message. Check the configured test chat to confirm receipt.</p>}
+-            <button type="button" className="secondary-action" onClick={() => run("test")} disabled={Boolean(busy) || !status.configured || !status.testChatConfigured}>
+-              {busy === "test" ? "Sending test…" : "Send test message"}
+-            </button>
+-          </section>
+-        </div>
+-      </div>
+-    </>}
++    {status && <TelegramViews view={view} setView={setView}
++      overview={<TelegramOverview status={status} bot={bot} busy={busy} checkError={checkError} testError={testError} sent={sent}
++        onCheck={() => run("check")} onTest={() => run("test")} />}
++      access={status.access ? <TelegramAccess access={status.access} activeSubscribers={status.activeSubscribers} client={client}
++        reviewListedUsers={status.reviewListedUsers} reviewConfigured={status.reviewConfigured} onSaved={saved} onReload={reload} reloadDisabled={Boolean(busy)} />
++        : <p className="workspace-card workspace-muted">Access settings are unavailable on this server.</p>} />}
+   </div>;
+ }
+diff --git a/frontend/src/components/admin-workspace.css b/frontend/src/components/admin-workspace.css
+index 158f562c97a68e845b49177043b7f544094b4906..3fac473ea9f3b9e77fd2afe284bd192b6a4a2467 100644
+--- a/frontend/src/components/admin-workspace.css
++++ b/frontend/src/components/admin-workspace.css
+@@ -511,34 +511,40 @@ body:has(.workspace), body:has(.workspace-loading) {
+ .workspace-signin form { margin-top: 16px; }
+ .workspace-signin-foot { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+ 
+-.telegram-settings .status-badge { text-transform: none; }
+-.telegram-connection, .telegram-bot, .telegram-connection dl {
+-  display: flex;
+-  align-items: center;
+-  gap: 12px;
+-}
+-.telegram-connection { justify-content: space-between; flex-wrap: wrap; gap: 14px 20px; }
+-.telegram-connection > p { flex: 1 0 100%; margin: 0; }
+-.telegram-bot { overflow-wrap: anywhere; min-width: 0; }
++/* Telegram: keep connection/test actions visible and give access policy its own view. */
++.telegram-settings .status-badge { text-transform: none; white-space: normal; }
++.telegram-views { display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
++.workspace-main .telegram-views button[aria-pressed="true"] { background: var(--primary-light); color: var(--primary); border-color: var(--primary); }
++.telegram-view[hidden] { display: none; }
++.telegram-overview { display: grid; min-width: 0; gap: 16px; }
++.telegram-quick-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; }
++.telegram-section { display: grid; align-content: start; justify-items: start; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
++.telegram-settings .telegram-section > p { margin: 0; }
++.telegram-card-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px 12px; width: 100%; }
++.telegram-bot { display: flex; align-items: center; gap: 10px; min-width: 0; }
+ .telegram-bot svg { flex: none; }
+-.telegram-connection dl { flex-wrap: wrap; gap: 12px 30px; margin: 0; }
+-.telegram-connection dt { color: var(--text-secondary); font-size: 13px; }
+-.telegram-connection dd { margin: 2px 0 0; font-size: 16px; font-weight: 600; }
+-.telegram-connection dd.status-badge { font-size: 12px; }
+-.telegram-layout { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(270px, 28%); gap: 16px; }
+-.telegram-tools { min-width: 0; }
+-.telegram-totals { display: flex; justify-content: space-between; gap: 8px; margin: 0; width: 100%; }
++.telegram-bot .workspace-muted { font-size: 13px; }
++.telegram-connection, .telegram-test { display: flex; flex-direction: column; align-items: flex-start; }
++.telegram-connection > button, .telegram-test > button { align-self: flex-start; margin-top: auto; }
++.telegram-connection-facts { width: 100%; display: grid; gap: 8px; margin: 0; }
++.telegram-connection-facts > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 12px; }
++.telegram-connection-facts dt { color: var(--text-secondary); font-size: 13px; }
++.telegram-connection-facts dd { margin: 0; }
++.telegram-test-note { padding: 10px 12px; border-radius: 8px; background: var(--background); color: var(--text-secondary); width: 100%; }
++.telegram-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; width: 100%; }
++.telegram-totals > div { min-width: 0; padding: 10px 12px; background: var(--background); border-radius: 8px; }
+ .telegram-totals dt { font-size: 13px; color: var(--text-secondary); }
+-.telegram-totals dd { font-size: 18px; font-weight: 600; margin: 0; font-variant-numeric: tabular-nums; }
+-.telegram-section {
+-  display: grid;
+-  align-content: start;
+-  justify-items: start;
+-  gap: 10px;
+-  overflow-wrap: anywhere;
+-}
+-.telegram-settings .telegram-section > p { margin: 0; }
++.telegram-totals dd { font-size: 24px; font-weight: 600; line-height: 1.35; margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+ .telegram-section fieldset { margin: 0; padding: 0; border: 0; min-width: 0; width: 100%; }
++.telegram-mode legend { font-weight: 600; padding: 0; margin-bottom: 8px; }
++.telegram-mode-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px; margin-bottom: 12px; }
++.workspace-main .telegram-mode-option { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
++.telegram-mode-option.is-selected { border-color: var(--primary); background: var(--primary-light); }
++.workspace-main .telegram-mode-option input[type="radio"] { width: 16px; min-height: 16px; padding: 0; margin-top: 3px; flex: none; accent-color: var(--primary); }
++.telegram-mode-option span { min-width: 0; }
++.telegram-mode-option small { display: block; font-size: 13px; font-weight: 400; color: var(--text-secondary); margin-top: 4px; }
++.telegram-user-heading { border-top: 1px solid var(--border); padding-top: 14px; margin-top: 16px; }
++.telegram-user-heading p { margin: 4px 0 12px; }
+ .telegram-row { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+ .telegram-section :is(.monitor-toggle, .admin-actions) { margin: 4px 0 0; }
+ .telegram-section .status-callout p { margin: 3px 0 0; }
+@@ -549,30 +555,28 @@ body:has(.workspace), body:has(.workspace-loading) {
+ .telegram-switch { cursor: pointer; }
+ .telegram-section input[aria-invalid="true"] { border-color: var(--danger); }
+ .telegram-section #telegram-id-note:not(:empty) { margin-top: 6px; }
+-.telegram-lists {
+-  display: grid;
+-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+-  gap: 12px 20px;
+-  margin: 20px 0 4px;
+-}
++.telegram-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 12px; margin: 16px 0 8px; }
++.telegram-lists > div { min-width: 0; background: var(--background); border: 1px solid var(--border); padding: 12px; border-radius: 8px; }
+ .telegram-lists h4 { padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+ .telegram-lists ul { list-style: none; padding: 0; margin: 0; max-height: 260px; overflow-y: auto; }
+-.telegram-lists li { padding: 6px 4px 6px 0; }
++.telegram-lists li { padding: 8px 4px 8px 0; }
+ .telegram-lists li + li { border-top: 1px solid var(--border); }
+ .telegram-lists small { display: block; font-size: 12px; }
+ .telegram-lists .workspace-muted { margin-top: 12px; }
+ .telegram-lists code { color: var(--navy); }
+-.telegram-lists .secondary-action.tertiary-action { font-size: 13px; min-height: 32px; padding: 4px 8px; }
++.telegram-lists .secondary-action.tertiary-action { font-size: 13px; min-height: 36px; padding: 4px 8px; }
+ .telegram-section .admin-actions { width: 100%; border-top: 1px solid var(--border); padding-top: 14px; }
+-@media (max-width: 1110px) {
+-  .telegram-layout { grid-template-columns: minmax(0, 1fr); }
+-  .telegram-tools { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+-}
+ @media (max-width: 720px) {
+-  .telegram-connection dl { flex: 1 0 100%; order: 1; justify-content: space-between; column-gap: 8px; }
+-  .telegram-connection > p { order: 2; }
+-  .telegram-connection dt { font-size: 12px; }
+   .telegram-settings .workspace-card { padding: 14px; }
++  .telegram-views button { flex: 1 1 auto; }
++  .telegram-connection > button, .telegram-test > button { width: 100%; }
++  .telegram-totals { gap: 6px; }
++  .telegram-totals > div { padding: 8px; }
++  .telegram-totals dd { font-size: 20px; }
++}
++@media (max-width: 440px) {
++  .telegram-section .workspace-inline-form { grid-template-columns: minmax(0, 1fr); }
++  .telegram-section .admin-actions > button { width: 100%; }
+ }
+ 
+ @media (max-width: 1024px) {
+@@ -625,8 +629,8 @@ body:has(.workspace), body:has(.workspace-loading) {
+ }
+ 
+ 
+-.notification-routing { margin: 12px 0; display: grid; gap: 12px; }
+-.notification-routing > div + div { border-top: 1px solid var(--border); padding-top: 12px; }
++.notification-routing { width: 100%; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; }
++.notification-routing > div { padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+ .notification-routing dt { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 600; }
+ .notification-routing dd { margin: 6px 0 0; color: var(--text-secondary); }
+ .notification-routing .status-badge { font-size: 12px; }
+diff --git a/frontend/tests/monitor-coverage.test.mjs b/frontend/tests/monitor-coverage.test.mjs
+index 40ae858a812227261199b46795a7bb8da9fe727d..4c438014ec465114e814eb1e8794f5c324249baf 100644
+--- a/frontend/tests/monitor-coverage.test.mjs
++++ b/frontend/tests/monitor-coverage.test.mjs
+@@ -20,6 +20,8 @@ let TelegramAccess;
+ let telegramEditorPreview;
+ let DeliveryHistory;
+ let NotificationRouting;
++let TelegramOverview;
++let TelegramViews;
+ let isTelegramUserId;
+ 
+ before(async () => {
+@@ -34,7 +36,7 @@ before(async () => {
+     "/src/components/AIMonitorSettings.jsx",
+   ));
+   ({ UsagePanel } = await server.ssrLoadModule("/src/components/UsagePanel.jsx"));
+-  ({ TelegramAccess, telegramEditorPreview, DeliveryHistory, NotificationRouting, isTelegramUserId } = await server.ssrLoadModule("/src/components/TelegramSettings.jsx"));
++  ({ TelegramAccess, telegramEditorPreview, DeliveryHistory, NotificationRouting, TelegramOverview, TelegramViews, isTelegramUserId } = await server.ssrLoadModule("/src/components/TelegramSettings.jsx"));
+ });
+ 
+ after(async () => { await server?.close(); });
+@@ -550,13 +552,60 @@ test("Telegram routing explains configured audiences without claiming delivery",
+   assert.match(listed, /Incident details/);
+   assert.match(listed, /Listed editors/);
+   assert.match(listed, /Listed, subscribed editors receive private review cards/);
+-  assert.match(listed, /not a subscriber broadcast/);
+   assert.doesNotMatch(listed, /early alerts/);
+   const legacy = view({messageFormat: "link", reviewConfigured: false, testChatConfigured: false, deliveryEnabled: false});
+   assert.match(legacy, /Source link/);
+   assert.match(legacy, /early alerts/);
+-  assert.match(legacy, /Automatic delivery is disabled/);
+-  assert.match(legacy, /Test destination/);
+   assert.match(view({reviewConfigured: true}), /Private review chat/);
+   assert.match(view({}), /Not reported/);
+ });
++
++
++test("Telegram overview makes the test explicit, not a broadcast or proof of receipt", () => {
++  const status = { configured: true, pollingEnabled: false, deliveryEnabled: false, testChatConfigured: true,
++    activeSubscribers: 3, access: { eligibleSubscribers: 2 }, pendingDeliveries: 0 };
++  const view = (options = {}) => renderToStaticMarkup(createElement(TelegramOverview, { status, ...options }));
++  const configured = view();
++  assert.match(configured, /Token configured/);
++  assert.doesNotMatch(configured, /Identity verified/);
++  assert.match(configured, /Check bot/);
++  assert.match(configured, /Send test message/);
++  assert.match(configured, /not a subscriber broadcast/);
++  assert.match(configured, /Automatic delivery is disabled/);
++  assert.match(configured, /Eligible subscribers<\/dt><dd>2/);
++  assert.match(configured, /Pending alerts<\/dt><dd>0/);
++  assert.match(view({sent: true}), /Telegram accepted the test message. Check the configured test chat to confirm receipt/);
++  const blocked = view({bot: {username: "test_bot", webhookConfigured: true, pendingUpdates: 2}});
++  assert.match(blocked, /Blocked by webhook/);
++  assert.match(blocked, /Identity verified/);
++  assert.match(blocked, /@test_bot/);
++  const missing = view({status: { configured: false, testChatConfigured: false }});
++  assert.match(missing, /TELEGRAM_BOT_TOKEN/);
++  assert.match(missing, /TELEGRAM_CHAT_ID/);
++  assert.match(missing, /disabled="">Check bot/);
++  assert.match(missing, /disabled="">Send test message/);
++  assert.match(missing, /Pending alerts<\/dt><dd>Not reported/);
++  const busy = view({busy: "test"});
++  assert.match(busy, /disabled="">Check bot/);
++  assert.match(busy, /disabled="">Sending test/);
++  assert.match(view({checkError: "Check failed", testError: "Test failed"}), /Check failed.*Test failed/);
++});
++
++test("Telegram views are named, keep both panels mounted and do not show the removed inbox", () => {
++  const view = selected => renderToStaticMarkup(createElement(TelegramViews, { view: selected,
++    overview: createElement("p", null, "Overview contents"), access: createElement("p", null, "Access draft contents") }));
++  const overview = view("overview");
++  assert.match(overview, /aria-pressed="true" aria-controls="telegram-overview"/);
++  assert.match(overview, /id="telegram-users" hidden=""/);
++  assert.match(overview, /Access draft contents/);
++  const access = view("access");
++  assert.match(access, /aria-pressed="true" aria-controls="telegram-users"/);
++  assert.match(access, /id="telegram-overview" hidden=""/);
++  assert.match(access, /Overview contents/);
++  assert.doesNotMatch(access, /Missed event links/);
++  const policy = accessView(false, ["101"]);
++  assert.match(policy, /All subscribers/);
++  assert.match(policy, /Listed users only/);
++  assert.match(policy, /type="radio" name="telegram-access-mode" checked=""/);
++  assert.match(policy, /Unsaved changes|Saved settings/);
++});
