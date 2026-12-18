@@ -1212,3 +1212,17 @@ test("the update picker treats an explicit HTTP default port as the recorded sou
     { sources: [{ url: "http://example.invalid/report", shortName: "Recorded", rawText: "Earlier evidence" }] },
   ), [{ url: "http://example.invalid/report", shortName: "Recorded", rawText: "Earlier evidence" }]);
 });
+
+test("missed-event list uses only a paginated authenticated GET", async () => {
+  const calls = [];
+  const client = createWorkspaceClient({ fetchImpl: async (url, options) => {
+    calls.push({url, ...options});
+    return {ok: true, json: async () => ({items: [], total: 0, offset: 20, limit: 20})};
+  }});
+  await client.missedEvents({limit: 20, offset: 20});
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/api/admin/telegram/missed-events?limit=20&offset=20");
+  assert.equal(calls[0].method, "GET");
+  assert.equal(calls[0].credentials, "same-origin");
+  assert.equal(calls[0].body, undefined);
+});

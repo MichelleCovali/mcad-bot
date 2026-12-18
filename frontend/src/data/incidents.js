@@ -377,6 +377,8 @@ function adminMethods(request) {
         body: { decision, reason },
       }),
     telegramStatus: ({ signal } = {}) => request("/admin/telegram", { signal }),
+    missedEvents: ({ signal, limit = 20, offset = 0 } = {}) =>
+      request(`/admin/telegram/missed-events?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`, { signal }),
     checkTelegram: () => request("/admin/telegram/check", { method: "POST" }),
     saveTelegramAccess: ({ restricted, allowedUserIds, revision, confirmEditors }) =>
       request(confirmEditors === true ? "/admin/telegram/access?confirmEditors=true" : "/admin/telegram/access", { method: "PUT", body: { restricted, allowedUserIds, revision } }),

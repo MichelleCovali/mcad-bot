@@ -12,10 +12,15 @@ let AutomaticReportingWindow;
 let monitorSettingsDraft;
 let readMonitorProgress;
 let SearchProgress;
+let runPresentation;
+let discoveryAvailability;
+let DiscoveryStatus;
 let UsagePanel;
 let TelegramAccess;
 let telegramEditorPreview;
 let DeliveryHistory;
+let NotificationRouting;
+let MissedEventRows;
 let isTelegramUserId;
 
 before(async () => {
@@ -26,11 +31,12 @@ before(async () => {
     esbuild: { jsx: "automatic" },
     optimizeDeps: { noDiscovery: true, entries: [] },
   });
-  ({ DailySearchCoverage, LatestRunNotice, RunSearchCoverage, AutomaticReportingWindow, monitorSettingsDraft, readMonitorProgress, SearchProgress } = await server.ssrLoadModule(
+  ({ DailySearchCoverage, LatestRunNotice, RunSearchCoverage, AutomaticReportingWindow, monitorSettingsDraft, readMonitorProgress, SearchProgress, runPresentation, discoveryAvailability, DiscoveryStatus } = await server.ssrLoadModule(
     "/src/components/AIMonitorSettings.jsx",
   ));
   ({ UsagePanel } = await server.ssrLoadModule("/src/components/UsagePanel.jsx"));
-  ({ TelegramAccess, telegramEditorPreview, DeliveryHistory, isTelegramUserId } = await server.ssrLoadModule("/src/components/TelegramSettings.jsx"));
+  ({ MissedEventRows } = await server.ssrLoadModule("/src/components/MissedEvents.jsx"));
+  ({ TelegramAccess, telegramEditorPreview, DeliveryHistory, NotificationRouting, isTelegramUserId } = await server.ssrLoadModule("/src/components/TelegramSettings.jsx"));
 });
 
 after(async () => { await server?.close(); });
@@ -506,4 +512,64 @@ test("Telegram history reports recorded outcomes independently of manual tests",
   assert.match(html, /Last accepted by Telegram/);
   assert.match(html, /<dd>7<.dd>/);
   assert.match(html, /excluding tests/);
+});
+
+test("finished discovery distinguishes incomplete, unaudited and reused results", () => {
+  const passes = [{ name: "primary", status: "completed" }, { name: "gap_check", status: "completed" }];
+  const coverage = { passes, verification: { status: "completed" } };
+  const label = audit => runPresentation({ status: "completed", coverage: audit }).label;
+  assert.equal(label(coverage), "Checks completed");
+  assert.equal(label(undefined), "Finished · checks not recorded");
+  assert.equal(label({ ...coverage, verification: { status: "partial" } }), "Finished with gaps");
+  assert.equal(label({ ...coverage, verification: { status: "completed", leadsDeferred: 2 } }), "Finished with gaps");
+  assert.equal(label({ ...coverage, recentPass: { status: "failed" } }), "Finished with gaps");
+  assert.equal(label({ ...coverage, passes: [{ name: "primary", status: "completed" }, { name: "gap_check", status: "skipped_provider" }] }), "Finished with gaps");
+  assert.equal(label({ ...coverage, limitations: ["More reports may exist"] }), "Finished with gaps");
+  assert.equal(label({ ...coverage, passes: passes.map(pass => ({ ...pass, status: "reused" })) }), "Finished · reused discovery");
+});
+
+test("discovery summary explains gates, quotas and read-only refresh", () => {
+  const status = { serverEnabled: true, keyConfigured: true, effectiveEnabled: true, runsPerDay: 3, usageToday: { runs: 1 } };
+  assert.equal(discoveryAvailability(status).label, "Enabled");
+  assert.equal(discoveryAvailability({ ...status, serverEnabled: false }).label, "Blocked on server");
+  assert.equal(discoveryAvailability({ ...status, keyConfigured: false }).label, "API key missing");
+  assert.equal(discoveryAvailability({ ...status, effectiveEnabled: false }).label, "Paused");
+  assert.equal(discoveryAvailability(status, true).label, "Search in progress");
+  const quota = { ...status, usageToday: { runs: 3 } };
+  assert.equal(discoveryAvailability(quota).label, "Daily allowance reached");
+  const html = renderToStaticMarkup(createElement(DiscoveryStatus, { status: quota }));
+  assert.match(html, /disabled="">Run AI search now/);
+  assert.match(html, /Refresh status/);
+  assert.match(html, /can incur API charges/);
+  assert.match(html, /no automatic publication/);
+  const reading = renderToStaticMarkup(createElement(DiscoveryStatus, { status, reading: true }));
+  assert.match(reading, /disabled="">Run AI search now/);
+});
+
+test("Telegram routing explains configured audiences without claiming delivery", () => {
+  const view = status => renderToStaticMarkup(createElement(NotificationRouting, {status}));
+  const listed = view({messageFormat: "rich", reviewConfigured: true, reviewListedUsers: true, testChatConfigured: true, deliveryEnabled: true});
+  assert.match(listed, /Incident details/);
+  assert.match(listed, /Listed editors/);
+  assert.match(listed, /Listed, subscribed editors receive private review cards/);
+  assert.match(listed, /not a subscriber broadcast/);
+  assert.doesNotMatch(listed, /early alerts/);
+  const legacy = view({messageFormat: "link", reviewConfigured: false, testChatConfigured: false, deliveryEnabled: false});
+  assert.match(legacy, /Source link/);
+  assert.match(legacy, /early alerts/);
+  assert.match(legacy, /Automatic delivery is disabled/);
+  assert.match(legacy, /Test destination/);
+  assert.match(view({reviewConfigured: true}), /Private review chat/);
+  assert.match(view({}), /Not reported/);
+});
+
+test("missed-event submissions render as untrusted text, not automatic links or previews", () => {
+  const html = renderToStaticMarkup(createElement(MissedEventRows, { items: [
+    { id: "1", submittedAt: "2026-12-18T12:00:00Z", sourceUrl: "https://example.test/<script>alert(1)</script>" }
+  ] }));
+  assert.match(html, /https:\/\/example.test\/&lt;script&gt;/);
+  assert.match(html, /Copy link/);
+  assert.doesNotMatch(html, /href=|<script>|<img|<iframe/);
+  const empty = renderToStaticMarkup(createElement(MissedEventRows, {items: []}));
+  assert.match(empty, /No missed-event links/);
 });

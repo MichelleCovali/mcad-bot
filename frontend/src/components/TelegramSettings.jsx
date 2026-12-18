@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { MissedEvents } from "./MissedEvents.jsx";
 
 const MAX_USERS = 500;
 
@@ -176,6 +177,42 @@ export function DeliveryHistory({ history }) {
   </section>;
 }
 
+// These are descriptions of server configuration, not a notification settings editor.
+export function NotificationRouting({ status }) {
+  const format = status.messageFormat === "link" ? "Source link" : status.messageFormat === "rich" ? "Incident details" : "Not reported";
+  const editorMode = status.reviewConfigured ? (status.reviewListedUsers ? "Listed editors" : "Private review chat") : "Web review only";
+  return <section className="workspace-card telegram-section" aria-labelledby="telegram-routing-heading">
+    <h2 id="telegram-routing-heading">Who receives which alerts?</h2>
+    <dl className="notification-routing">
+      <div>
+        <dt>Subscribers <span className="status-badge is-neutral">{format}</span></dt>
+        <dd>{status.reviewConfigured
+          ? "Eligible subscribers receive published incident alerts after a human approves a draft."
+          : "Eligible subscribers may also receive early alerts for independently supported new AI reports. Web review is still required."}
+          {" "}A report already sent to a recipient is not sent again on publication.</dd>
+      </div>
+      <div>
+        <dt>Editorial review <span className={`status-badge ${status.reviewConfigured ? "is-success" : "is-neutral"}`}>{editorMode}</span></dt>
+        <dd>{status.reviewConfigured
+          ? status.reviewListedUsers
+            ? "Listed, subscribed editors receive private review cards. Only authorized editors can accept, reject or apply an eligible update."
+            : "Drafts go to the configured private review chat. Only authorized editors can accept, reject or apply an eligible update."
+          : "Review drafts in the web queue. Telegram review requires the server's review configuration, bot, background workers and polling."}
+          {" "}Publication requires two independent sources. Uncertain or related drafts can require further web review.</dd>
+      </div>
+      <div>
+        <dt>Test destination <span className={`status-badge ${status.testChatConfigured ? "is-success" : "is-warning"}`}>{status.testChatConfigured ? "Configured" : "Missing"}</span></dt>
+        <dd>The test sends one labelled message to the server's configured test chat. It is not a subscriber broadcast or an editorial decision.</dd>
+      </div>
+    </dl>
+    {status.deliveryEnabled === false && <p className="admin-help">Automatic delivery is disabled on this server. A single-chat connection test can still work.</p>}
+    <details className="workspace-disclosure">
+      <summary>Server configuration</summary>
+      <p className="admin-help">Set <code>TELEGRAM_MESSAGE_FORMAT</code> to <code>link</code> or <code>rich</code> on the server. These are alternative formats, not two alerts. <code>TELEGRAM_CHAT_ID</code> is the test destination and may also seed a subscriber. For editorial review, use <code>TELEGRAM_REVIEW_LISTED_USERS</code> or the private review chat and reviewer IDs. Restart the backend after changes; never share the bot token.</p>
+    </details>
+  </section>;
+}
+
 export function TelegramSettings({ client }) {
   const [status, setStatus] = useState(null);
   const [bot, setBot] = useState(null);
@@ -253,6 +290,7 @@ export function TelegramSettings({ client }) {
           <div><dt>Polling</dt><dd className={`status-badge ${status.pollingEnabled && !bot?.webhookConfigured ? "is-success" : "is-warning"}`}>
             {bot?.webhookConfigured ? "Blocked" : status.pollingEnabled ? "Enabled" : "Disabled"}
           </dd></div>
+          <div><dt>Delivery worker</dt><dd className={`status-badge ${status.deliveryEnabled ? "is-success" : "is-neutral"}`}>{status.deliveryEnabled == null ? "Not reported" : status.deliveryEnabled ? "Enabled" : "Disabled"}</dd></div>
           <div><dt>Subscriptions</dt><dd>{status.activeSubscribers}</dd></div>
           <div><dt>Pending alerts</dt><dd>{status.pendingDeliveries}</dd></div>
         </dl>
@@ -270,32 +308,21 @@ export function TelegramSettings({ client }) {
           : <p className="workspace-card workspace-muted">Access settings are unavailable on this server.</p>}
         <div className="workspace-stack telegram-tools">
           {status.deliveryHistory && <DeliveryHistory history={status.deliveryHistory} />}
-          <section className="workspace-card telegram-section">
-            <h2>Editorial review</h2>
-            <span className={`status-badge ${status.reviewConfigured ? "is-success" : "is-neutral"}`}>
-              {status.reviewConfigured ? (status.reviewListedUsers ? "Listed editors" : "Private chat enabled") : "Web review only"}
-            </span>
-            <p className="admin-help">{status.reviewListedUsers
-              ? (status.reviewConfigured
-                ? "Each subscribed editor receives new drafts in a private chat. Publication requires two independent sources. Editors can explain a rejection with /reject."
-                : "Listed editors need an active bot, background workers and polling to review drafts in private chats. Check the server settings.")
-              : status.reviewConfigured
-              ? "Drafts go to the private review chat. Authorized editors can approve supported reports or explain a rejection."
-              : "Editors review drafts in the web queue. Eligible subscribers may receive early alerts for supported new reports."}</p>
-          </section>
+          <NotificationRouting status={status} />
           <section className="workspace-card telegram-section" aria-labelledby="telegram-test-heading">
             <h2 id="telegram-test-heading">Test notification</h2>
             <p className="admin-help">{status.testChatConfigured
-              ? "Send one message to the configured test chat, separate from the subscriber list. No AI search or publication."
+              ? "Send one message to the configured test chat only. No AI search or publication. Limited to one test per minute."
               : "Configure the test chat ID on the server to send a separate test message."}</p>
             {testError && <p className="inline-error" role="alert">{testError}</p>}
-            {sent && <p className="success-message" role="status">Test notification sent.</p>}
+            {sent && <p className="success-message" role="status">Telegram accepted the test message. Check the configured test chat to confirm receipt.</p>}
             <button type="button" className="secondary-action" onClick={() => run("test")} disabled={Boolean(busy) || !status.configured || !status.testChatConfigured}>
               {busy === "test" ? "Sending test…" : "Send test message"}
             </button>
           </section>
         </div>
       </div>
+      <MissedEvents client={client} />
     </>}
   </div>;
 }
