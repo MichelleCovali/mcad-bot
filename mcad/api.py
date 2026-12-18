@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, LargeZipFile
 from xml.etree.ElementTree import ParseError
 
-from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -376,6 +376,8 @@ def create_app(settings=None, engine=None):
                 if state == "sent" and latest and (last_sent is None or latest > last_sent):
                     last_sent = latest
         return {"configured": bool(settings.telegram_bot_token),
+                "deliveryEnabled": bool(settings.enable_workers and settings.telegram_bot_token),
+                "messageFormat": settings.telegram_message_format,
                 "pollingEnabled": bool(settings.enable_workers and settings.enable_telegram_polling and settings.telegram_bot_token),
                 "access": access,
                 "testChatConfigured": bool(settings.telegram_chat_id),
@@ -498,10 +500,14 @@ def create_app(settings=None, engine=None):
         if not target.is_relative_to(static_root):
             raise HTTPException(404, "File not found.")
         if target.is_file():
-            return FileResponse(target)
+            # Windows registry MIME mappings can label JavaScript as text/plain.
+            # Set the types required by browsers without changing global mappings.
+            media_types = {".js": "application/javascript", ".mjs": "application/javascript",
+                           ".css": "text/css", ".html": "text/html"}
+            return FileResponse(target, media_type=media_types.get(target.suffix.lower()))
         index = static_root / "index.html"
         if index.is_file() and (not path or "." not in path.rsplit("/", 1)[-1]):
-            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+            return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})
         raise HTTPException(404, "Frontend build not found.")
 
     return app

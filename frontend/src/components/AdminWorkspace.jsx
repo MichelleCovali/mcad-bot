@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createWorkspaceClient } from "../data/incidents.js";
 import { PublishedIncidentEditor } from "./PublishedIncidentEditor.jsx";
 import { AdminPanel } from "./AdminPanel.jsx";
-import { AIMonitorSettings } from "./AIMonitorSettings.jsx";
+import { AIMonitorSettings, discoveryAvailability } from "./AIMonitorSettings.jsx";
 import { TelegramSettings } from "./TelegramSettings.jsx";
 import { LearningPanel } from "./LearningPanel.jsx";
 import { UsagePanel } from "./UsagePanel.jsx";
@@ -203,18 +203,18 @@ function Overview({ client, admin }) {
     if (admin) client.aiStatus({ signal: controller.signal }).then(setStatus).catch(report);
     return () => controller.abort();
   }, [client, admin]);
-  const discoveryOn = Boolean(status?.effectiveEnabled);
+  const availability = status && discoveryAvailability(status);
   const counts = [
-    ["Awaiting review", health?.feed.pendingCandidates ?? "—"],
-    ["Published", health?.incidents.total ?? "—"],
-    ["On the map", health?.incidents.mapped ?? "—"],
+    ["Awaiting review", health?.feed?.pendingCandidates ?? "—"],
+    ["Published", health?.incidents?.total ?? "—"],
+    ["On the map", health?.incidents?.mapped ?? "—"],
   ];
-  if (admin) counts.push(["Runs today", status ? `${status.usageToday?.runs ?? 0} / ${status.runsPerDay ?? "—"}` : "—"]);
+  if (admin) counts.push(["Runs today", status ? `${status.usageToday?.runs ?? "—"} / ${status.runsPerDay ?? "—"}` : "—"]);
   const nextSearch = status ? (status.nextRunAt ? formatDate(status.nextRunAt) : "Not scheduled") : "—";
   return <div className="workspace-stack">
     {error && <p className="inline-error" role="alert">{error}</p>}
     <div className="summary-grid">
-      {admin && <div className="summary-metric"><span>Discovery</span><span className={`status-badge ${status ? (discoveryOn ? "is-success" : "is-warning") : "is-neutral"}`}>{status ? (discoveryOn ? "Active" : "Paused") : "—"}</span></div>}
+      {admin && <div className="summary-metric"><span>Discovery</span><span className={`status-badge ${availability?.tone || "is-neutral"}`}>{availability?.label || "—"}</span></div>}
       {counts.map(([label, value]) => <SummaryMetric key={label} label={label} value={value} />)}
       {admin && <SummaryMetric label="Next search" value={nextSearch} text />}
     </div>

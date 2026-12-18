@@ -1,37 +1,37 @@
-# MCAD — карта общей базы инцидентов
+# MCAD — shared incident database map
 
-Карта и Telegram-бот используют один Python API и PostgreSQL. Исходные записи из Excel сохраняются полностью: нормализованные поля для поиска, исходные значения и ссылки для подробной карточки, история импорта. Реальные данные не вшиты в браузерный код.
+The map and Telegram bot use one Python API and PostgreSQL. Original Excel records are preserved in full: normalized fields for search, original values and links for the detailed record, and import history. Real data is not embedded in browser code.
 
-## Разработка
+## Development
 
-Нужны Node.js 20.19+ и npm. Запустите Python API из корня проекта на порту 8090, затем в `frontend` выполните `npm install` и `npm run dev`. Vite направляет `/api` в `http://127.0.0.1:8090`. Настройки браузера можно сохранить в `.env.local` по примеру `.env.example`.
+Node.js 20.19+ and npm are required. Start the Python API from the project root on port 8090, then run `npm ci` and `npm run dev` in `frontend`. Vite routes `/api` to `http://127.0.0.1:8090`. Browser settings can be saved in `.env.local`, following `.env.example`.
 
-`npm run build` создаёт клиент в `dist/client`; Python сервер отдаёт его с того же адреса, что и API. `npm test` проверяет контракт данных и защищённых запросов. `npm run test:sites` проверяет сохранённую совместимость статического шаблона.
+`npm run build` creates the client in `dist/client`; the Python server serves it at the same address as the API. `npm test` checks the data contract and protected requests. `npm run test:sites` checks retained compatibility with the static hosting template.
 
-## Данные на карте
+## Map data
 
-По умолчанию `VITE_API_BASE_URL=/api`. Карта загружает `GET /api/incidents`, затем обновляет данные каждые 45 секунд, когда вкладка видна, и при возврате во вкладку. Ошибка обновления помечает данные как устаревшие; предыдущие успешно загруженные записи остаются на экране.
+By default, `VITE_API_BASE_URL=/api`. The map loads `GET /api/incidents`, then refreshes data every 45 seconds while the tab is visible and when returning to the tab. A refresh error marks the data as stale; previously loaded records remain on screen.
 
-Ответ списка: `{ "items": [...], "meta": { "total": 440, "mapped": 426, "unmapped": 14, "lastUpdated": "..." } }`. Эти числа — пример формы ответа; интерфейс отображает фактические данные сервера. Основные поля: `id`, `title`, `year`, `victimCountry`, `victimType`, `impactArea`, `incidentCountry`, `attackerCountry`, `locationName`, `latitude`, `longitude`, `locationPrecision`, `locationSource`, `description`, `sourceUrl`.
+Example list response: `{ "items": [...], "meta": { "total": 440, "mapped": 426, "unmapped": 14, "lastUpdated": "..." } }`. These figures illustrate the response shape; the interface displays actual server data. Main fields: `id`, `title`, `year`, `victimCountry`, `victimType`, `impactArea`, `incidentCountry`, `attackerCountry`, `locationName`, `latitude`, `longitude`, `locationPrecision`, `locationSource`, `description`, `sourceUrl`.
 
-Координаты допускают только пару чисел в допустимом диапазоне либо пару `null`. Записи без достоверных координат остаются в списке с отметкой **Unmapped**, без выдуманной точки на карте. Страна инцидента и страна пострадавшей организации — разные поля. Точность и источник географии видны в карточке. Кластеры объединяют близкие и совпадающие точки; на максимальном масштабе открывается список инцидентов в одной точке.
+Coordinates allow only a pair of numbers within valid ranges or two `null` values. Records without reliable coordinates remain in the list as **Unmapped**, without an invented map point. Incident country and victim organization country are separate fields. Geographic precision and source are visible in the record. Clusters group nearby and coincident points; at maximum zoom, the list of incidents at the same point opens.
 
-Карточка открывается из маркера через **Open incident record** или из списка **List**. `GET /api/incidents/{id}` возвращает исходные поля `rawFields`, организации, акторов, географию, ссылки и строки источника. Формулы Excel отображаются как текст. Ссылки допускают HTTP и HTTPS. Кнопка **Copy link** копирует адрес `/?incident=<id>`, который открывает конкретную карточку и перемещает карту к известной точке. Такой адрес используется Telegram-ботом.
+The record opens from a marker via **Open incident record** or from **List**. `GET /api/incidents/{id}` returns original `rawFields`, organizations, actors, geography, references and source rows. Excel formulas are displayed as text. References allow HTTP and HTTPS. **Copy link** copies `/?incident=<id>`, which opens the specific record and moves the map to a known point. The Telegram bot uses this address.
 
-Поиск по словам из заголовка, описания, страны и других полей работает вместе с фильтрами **Incident type**, **Country** и **Year**. Тип инцидента берётся из поля `method`. В **More filters** можно выбрать, какую страну учитывать (место инцидента, страна пострадавшей организации или страна атакующего), а также установить тип пострадавшей организации и область воздействия. При переключении между картой и списком сохраняются все фильтры. Подсказки **Go to map** используют локальный справочник стран и городов.
+Keyword search across title, description, country and other fields works together with **Incident type**, **Country** and **Year** filters. Incident type comes from `method`. Under **More filters**, users can choose the country role (incident location, victim country or attacker country), victim type and impact area. Switching between map and list preserves all filters. **Go to map** suggestions use a local country and city catalog.
 
-## Проверка и публикация новых записей
+## Reviewing and publishing new records
 
-Ссылка **Admin workspace** или адрес `/admin` открывает панель с логином по email и паролю. Администраторы приглашают новых участников в разделе **Team access**. Сессия хранится в защищённой cookie; кнопка **Sign out** отзывает её. Подготовка первого аккаунта и отдельного адреса описана в [инструкции по запуску](../docs/operations.md).
+The **Admin workspace** link or `/admin` opens the panel with email/password sign-in. Administrators invite members under **Team access**. A protected cookie stores the session; **Sign out** revokes it. Initial account and separate address setup are described in the [startup guide](../docs/operations.md).
 
-Панель загружает `/api/admin/candidates`, позволяет прочитать первоисточник и проверить сведения, затем публикует через `/api/admin/candidates/{id}/approve`. Ручное добавление (`POST /api/incidents`) доступно администратору. API проверяет сессию и роль для каждой записи. Указывайте фактическое местоположение инцидента, отдельно от страны пострадавшей организации. Если надёжных координат нет, оставьте оба поля пустыми.
+The panel loads `/api/admin/candidates`, lets reviewers read original sources and check details, then publishes through `/api/admin/candidates/{id}/approve`. Manual creation (`POST /api/incidents`) is available to administrators. The API checks the session and role for each operation. Specify actual incident location separately from victim organization country. If reliable coordinates are unavailable, leave both fields blank. Existing incident updates and rejection feedback are also handled in the review queue; see the [incident review specification](../docs/specs/incident-review/spec.md).
 
-Исторический импорт не создаёт массовую рассылку. Уведомления для новых опубликованных инцидентов выполняет серверная очередь, а не браузер. Доступность Telegram зависит от серверных настроек и подписок.
+Historical import does not create mass notifications. New published incident notifications are handled by the server queue, not the browser. Telegram availability depends on server settings and subscriptions.
 
-## Подложки карты
+## Map layers
 
-Без Google-ключа дорожный слой использует OpenStreetMap, спутниковый — Esri World Imagery. Атрибуция поставщика отображается на карте. Эти подложки отличаются от Google Maps в оригинале. `VITE_GOOGLE_MAPS_API_KEY` и необязательный `VITE_GOOGLE_MAPS_MAP_ID` подключают собственный Google Maps проект; успешный путь требует действующего ключа. При недоступности Google предусмотрен резервный слой.
+Without a Google key, the road layer uses OpenStreetMap and the satellite layer uses Esri World Imagery. Provider attribution appears on the map. These layers differ from Google Maps in the original site. `VITE_GOOGLE_MAPS_API_KEY` and the optional `VITE_GOOGLE_MAPS_MAP_ID` connect your Google Maps project; a valid key is required. A fallback layer is provided when Google is unavailable.
 
-Все `VITE_*` значения видны браузеру. Пароли БД, `TELEGRAM_BOT_TOKEN` и `ADMIN_API_TOKEN` задаются только на сервере. Происхождение оригинальных элементов оформления описано в [docs/asset-sources.md](docs/asset-sources.md).
+All `VITE_*` values are visible to the browser. Database passwords, `TELEGRAM_BOT_TOKEN` and `ADMIN_API_TOKEN` are configured on the server only. Original design asset provenance is documented in [docs/asset-sources.md](docs/asset-sources.md).
 
-В разделе **Discovery → Historical workbook import** администратор может импортировать `.xlsx` до 10 МиБ. Файл передаётся двоичным телом в `POST /api/admin/import-workbook` с администраторской сессией; он не попадает в исходный код или публичные ресурсы. Повторный импорт уже известной книги не создаёт дублей, исторические записи не вызывают рассылку.
+Under **AI discovery → Historical workbook import**, an administrator can import an `.xlsx` file up to 10 MiB. The file is sent as the binary body to `POST /api/admin/import-workbook` with an administrator session; it does not enter source code or public resources. Reimporting an already-known workbook does not create duplicates, and historical records do not trigger notifications.

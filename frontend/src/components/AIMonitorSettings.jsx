@@ -15,10 +15,71 @@ function SummaryMetric({ label, value, text = false }) {
   </div>;
 }
 
-function runTone(status) {
-  if (status === "failed" || status === "interrupted") return "is-danger";
-  if (status === "completed") return "is-success";
-  return "is-warning";
+// A finished provider request is not proof of complete incident coverage.
+export function runPresentation(entry) {
+  if (entry.status === "running") return { label: "In progress", tone: "is-neutral" };
+  if (entry.status === "failed") return { label: "Failed", tone: "is-danger" };
+  if (entry.status === "interrupted") return { label: "Interrupted", tone: "is-danger" };
+  if (entry.status !== "completed") return { label: "Status unavailable", tone: "is-neutral" };
+  const coverage = entry.coverage;
+  const passes = Array.isArray(coverage?.passes) ? coverage.passes : [];
+  const verification = coverage?.verification;
+  const incomplete = pass => pass && (
+    pass.candidateLimitReached || ["failed", "skipped_budget", "skipped_provider", "pending", "running"].includes(pass.status)
+  );
+  if (passes.some(incomplete) || incomplete(coverage?.recentPass) ||
+      ["partial", "failed", "skipped_provider", "pending", "running"].includes(verification?.status) ||
+      verification?.leadsDeferred > 0 || verification?.locationLookup === "failed" ||
+      entry.error || coverage?.providerMessage || recordedText(coverage?.limitations).length) {
+    return { label: "Finished with gaps", tone: "is-warning" };
+  }
+  if (!["completed", "not_needed"].includes(verification?.status) ||
+      !["primary", "gap_check"].every(name => passes.some(pass => pass?.name === name && ["completed", "reused"].includes(pass.status)))) {
+    return { label: "Finished · checks not recorded", tone: "is-neutral" };
+  }
+  if (passes.some(pass => pass?.status === "reused")) return { label: "Finished · reused discovery", tone: "is-neutral" };
+  return { label: "Checks completed", tone: "is-success" };
+}
+
+export function discoveryAvailability(status, tracking = false) {
+  if (status?.runs?.some(run => run.status === "running") || tracking) {
+    return { label: "Search in progress", detail: "See progress and recent results below.", tone: "is-info" };
+  }
+  if (!status?.serverEnabled) return { label: "Blocked on server", detail: "The server switch is off. You can prepare settings without starting a search.", tone: "is-warning" };
+  if (!status.keyConfigured) return { label: "API key missing", detail: "Configure the OpenAI API key on the server before enabling search.", tone: "is-warning" };
+  if (!status.effectiveEnabled) return { label: "Paused", detail: "Enable and save search settings to allow future searches.", tone: "is-neutral" };
+  if (Number.isInteger(status.usageToday?.runs) && Number.isInteger(status.runsPerDay) && status.usageToday.runs >= status.runsPerDay) {
+    return { label: "Daily allowance reached", detail: "No further search can start until the UTC allowance resets or the saved limit changes.", tone: "is-warning" };
+  }
+  return { label: "Enabled", detail: "Manual searches are allowed. Automatic scheduling also requires background workers.", tone: "is-success" };
+}
+
+export function DiscoveryStatus({ status, tracking = false, busy = false, reading = false, onRun, onRefresh, onSettings }) {
+  const availability = discoveryAvailability(status, tracking);
+  const latest = status.runs?.[0];
+  const result = latest && runPresentation(latest);
+  const quotaReached = availability.label === "Daily allowance reached";
+  return <section className="workspace-card discovery-status" aria-label="Search status">
+    <div className="discovery-status-heading">
+      <div>
+        <h2>Search status</h2>
+        <span className={`status-badge ${availability.tone}`}>{availability.label}</span>
+        <p className="admin-help">{availability.detail}</p>
+      </div>
+      <div className="admin-actions">
+        <button type="button" className="primary-action" disabled={busy || reading || tracking || !status.effectiveEnabled || quotaReached || availability.label === "Search in progress"} onClick={onRun}>Run AI search now</button>
+        <button type="button" className="secondary-action" disabled={busy} onClick={onRefresh}>Refresh status</button>
+        {!status.effectiveEnabled && <button type="button" className="secondary-action" onClick={onSettings}>Open search settings</button>}
+      </div>
+    </div>
+    <p className="admin-help">A manual search can incur API charges. Drafts require human review; no automatic publication.</p>
+    {latest && <div className="discovery-latest">
+      <strong>Latest run · {readableDate(latest.startedAt)}</strong>
+      <span className={`status-badge ${result.tone}`}>{result.label}</span>
+      <span>{recordedCount(latest.candidatesCreated)} new drafts</span>
+      <p className="workspace-muted">See the source checks in Search activity. Even completed checks do not prove complete coverage.</p>
+    </div>}
+  </section>;
 }
 
 function readableDate(value) {
@@ -211,7 +272,7 @@ export function SearchProgress({ run }) {
     : coverage?.recentPass?.status === "running" ? "Checking recent reports"
       : passNames[coverage?.passes?.find(pass => pass?.status === "running")?.name] || "Search in progress";
   return <p className="status-callout is-neutral" role="status">{stage} · Progress updates every 12 seconds.
-    You can leave this page or pause the monitor below.</p>;
+    You can leave this page or pause the monitor in Search settings (future searches only).</p>;
 }
 
 export function AIMonitorSettings({ client, onRunComplete }) {
@@ -223,6 +284,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [view, setView] = useState("activity");
 
   async function finish(result) {
     if (!runIssue(result)) setMessage(result.candidatesCreated > 0
@@ -271,7 +333,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
       setStatus(result);
       setDraft(null);
       setRequest({ ...request, wait: false });
-      setMessage(result.effectiveEnabled ? "Monitor settings saved. Scheduled AI searches are enabled." : "Monitor settings saved. AI search remains paused.");
+      setMessage(result.effectiveEnabled ? "Search settings saved. AI searches are enabled." : "Search settings saved. AI search remains paused.");
     } catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
@@ -311,33 +373,44 @@ export function AIMonitorSettings({ client, onRunComplete }) {
         </div>
       ) : (
         <>
-          {!status.serverEnabled && <p className="status-callout is-warning">OpenAI search is disabled on the server. You can prepare the schedule, but enabling or running a search is locked.</p>}
+          <DiscoveryStatus status={status} tracking={Boolean(request?.runId)} busy={busy} reading={Boolean(request)}
+            onRun={run} onRefresh={refresh} onSettings={() => setView("settings")} />
           <div className="summary-grid" aria-label="UTC daily discovery usage">
-            <div className="summary-metric"><span>Discovery</span><span className={`status-badge ${status.effectiveEnabled ? "is-success" : "is-warning"}`}>{status.effectiveEnabled ? "Active" : "Paused"}</span></div>
-            <SummaryMetric label="Runs today" value={`${status.usageToday?.runs ?? 0} / ${status.runsPerDay}`} />
+            <SummaryMetric label="Runs today" value={`${status.usageToday?.runs ?? "—"} / ${status.runsPerDay ?? "—"}`} />
             <SummaryMetric label="Estimated spend" value={usd(status.usageToday?.estimatedUsd)} />
             <SummaryMetric label="Per approved incident" value={usd(status.usageToday?.estimatedUsdPerApproved)} />
-            <SummaryMetric label="Next search" value={status.nextRunAt ? readableDate(status.nextRunAt) : "Not scheduled"} text />
+            <SummaryMetric label="Next eligible search (local time)" value={status.nextRunAt ? readableDate(status.nextRunAt) : "Not scheduled"} text />
           </div>
           {status.usageToday?.warning && <p className="inline-error" role="alert">Estimated discovery spend reached the daily warning threshold of {usd(status.dailyWarningUsd)}.</p>}
-          <UsagePanel usageToday={status.usageToday} runsPerDay={status.runsPerDay} dailyWarningUsd={status.dailyWarningUsd} runs={status.runs} />
+          <nav className="discovery-views" aria-label="AI discovery views">
+            {[["activity", "Search activity"], ["settings", "Search settings"], ["costs", "API costs"]].map(([key, label]) =>
+              <button type="button" className="secondary-action" key={key} aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>)}
+          </nav>
+          <div className="discovery-view" hidden={view !== "costs"}>
+            <UsagePanel usageToday={status.usageToday} runsPerDay={status.runsPerDay} dailyWarningUsd={status.dailyWarningUsd} runs={status.runs} />
+            <p className="admin-help">Costs are estimates, not actual billing. Edit rates and the warning in Search settings.</p>
+          </div>
+          <div className="discovery-view" hidden={view !== "settings"}>
           <form className="workspace-card" onSubmit={save}>
             <label className="monitor-toggle">
               <input type="checkbox" checked={draft.enabled} disabled={busy || !status.serverEnabled || (!status.keyConfigured && !draft.enabled)}
                 onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />
-              Enable scheduled AI searches
+              Enable AI searches (manual and scheduled)
             </label>
+            <p className="admin-help">Turn this off and save to pause future searches. This does not cancel an in-progress request.</p>
             <div className="incident-form-grid">
               <label>Runs per day
                 <select value={draft.runsPerDay} disabled={busy} onChange={(event) => setDraft({ ...draft, runsPerDay: Number(event.target.value) })}>
                   {[3, 4, 6].map((count) => <option key={count} value={count}>{count} runs per day</option>)}
                 </select>
               </label>
-              <label>Maximum candidates per run
+              <label>Maximum leads selected per search
+                <small className="workspace-muted">Limits how many leads are selected for verification.</small>
                 <input type="number" min="1" max="10" step="1" required value={draft.maxCandidates} disabled={busy}
                   onChange={(event) => setDraft({ ...draft, maxCandidates: Number(event.target.value) })} />
               </label>
-              <label>Web tool calls per run
+              <label>Web research allowance per search
+                <small className="workspace-muted">Shared by discovery and verification; not a dollar cap.</small>
                 <input type="number" min="2" max="60" step="1" required value={draft.maxToolCalls} disabled={busy}
                   onChange={(event) => setDraft({ ...draft, maxToolCalls: Number(event.target.value) })} />
               </label>
@@ -361,8 +434,6 @@ export function AIMonitorSettings({ client, onRunComplete }) {
             </details>
             <div className="admin-actions">
               <button className="primary-action" type="submit" disabled={busy}>{busy ? "Saving…" : "Save monitor settings"}</button>
-              <button className="secondary-action" type="button" disabled={busy || Boolean(request) || !status.effectiveEnabled} onClick={run}>Run AI search now</button>
-              <button className="secondary-action tertiary-action" type="button" disabled={busy} onClick={refresh}>Refresh status</button>
             </div>
           </form>
           <details className="workspace-card workspace-disclosure">
@@ -374,6 +445,8 @@ export function AIMonitorSettings({ client, onRunComplete }) {
             </dl>
             {status.usageToday?.unpricedRuns > 0 && <p className="workspace-muted">{status.usageToday.unpricedRuns} runs without an estimate are excluded from totals.</p>}
           </details>
+          </div>
+          <div className="discovery-view" hidden={view !== "activity"}>
           <details className="workspace-card workspace-disclosure">
             <summary>Reporting window</summary>
             <AutomaticReportingWindow window={status.automaticWindow} />
@@ -382,14 +455,14 @@ export function AIMonitorSettings({ client, onRunComplete }) {
             <summary>Daily search checks</summary>
             <DailySearchCoverage coverage={status.coverageToday} />
           </details>
-          <details className="workspace-card workspace-disclosure">
+          <details className="workspace-card workspace-disclosure" open>
             <summary>Recent runs{status.runs?.length ? ` (${status.runs.length})` : ""}</summary>
             {!status.runs?.length ? <p className="empty-state">No search runs yet.</p> : <ul className="monitor-runs">
               {status.runs.map((entry) => <li key={entry.id}>
                 <div className="run-line">
-                  <strong className={`status-badge ${runTone(entry.status)}`}>{entry.status}</strong>
+                  <strong className={`status-badge ${runPresentation(entry).tone}`}>{runPresentation(entry).label}</strong>
                   <span>{readableDate(entry.startedAt)}</span>
-                  <span>{entry.candidatesCreated ?? 0} drafts</span>
+                  <span>{recordedCount(entry.candidatesCreated)} drafts</span>
                 </div>
                 {entry.error && <p className="inline-error">{entry.error}</p>}
                 <details className="workspace-disclosure">
@@ -402,6 +475,7 @@ export function AIMonitorSettings({ client, onRunComplete }) {
               </li>)}
             </ul>}
           </details>
+          </div>
         </>
       )}
     </section>
