@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, LargeZipFile
 from xml.etree.ElementTree import ParseError
 
-from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,7 +20,7 @@ from .auth_api import auth_router
 from .config import Settings
 from .db import get_session_factory, make_engine
 from .editorial import approve_candidate, create_manual_incident, edit_manual_incident, reject_candidate
-from .models import Candidate, CandidateDelivery, Delivery, ImportBatch, Incident, IncidentRevision, Subscriber
+from .models import Candidate, CandidateDelivery, Delivery, ImportBatch, Incident, IncidentRevision, Subscriber, TelegramMissedEvent
 from .service import ReviewConflict, apply_reviewed_incident_update, candidate_dict, incident_dict, iso, record_direct_revision, revision_dict
 from .security import ProtectedRequestsMiddleware
 from .telegram_access import AccessPolicy, StalePolicy, access_status, save_access
@@ -376,6 +376,8 @@ def create_app(settings=None, engine=None):
                 if state == "sent" and latest and (last_sent is None or latest > last_sent):
                     last_sent = latest
         return {"configured": bool(settings.telegram_bot_token),
+                "deliveryEnabled": bool(settings.enable_workers and settings.telegram_bot_token),
+                "messageFormat": settings.telegram_message_format,
                 "pollingEnabled": bool(settings.enable_workers and settings.enable_telegram_polling and settings.telegram_bot_token),
                 "access": access,
                 "testChatConfigured": bool(settings.telegram_chat_id),
@@ -385,6 +387,21 @@ def create_app(settings=None, engine=None):
                 "pendingDeliveries": totals["pending"] + totals["retry"] + totals["sending"],
                 "deliveryHistory": {"sent": totals["sent"], "failed": totals["failed"],
                                     "retry": totals["retry"], "lastSentAt": iso(last_sent)}}
+
+    @app.get("/api/admin/telegram/missed-events", dependencies=[Depends(require_admin)])
+    def list_missed_events(limit: int = Query(20, ge=1, le=100),
+                           offset: int = Query(0, ge=0),
+                           session=Depends(session_dependency)):
+        # This is deliberately a read-only view of unverified submissions. Do
+        # not expose sender IDs, resolve URLs, or create research/alert events.
+        statement = select(TelegramMissedEvent).order_by(
+            TelegramMissedEvent.created_at.desc(), TelegramMissedEvent.update_id.desc()
+        ).offset(offset).limit(limit)
+        rows = session.scalars(statement).all()
+        total = session.scalar(select(func.count()).select_from(TelegramMissedEvent))
+        return {"items": [{"id": str(row.update_id), "sourceUrl": row.source_url,
+                           "submittedAt": iso(row.created_at)} for row in rows],
+                "total": total, "limit": limit, "offset": offset}
 
     @app.put("/api/admin/telegram/access", dependencies=[Depends(require_admin)])
     def update_telegram_access(payload: AccessPolicy, confirmEditors: bool = False, session=Depends(session_dependency)):
@@ -498,10 +515,14 @@ def create_app(settings=None, engine=None):
         if not target.is_relative_to(static_root):
             raise HTTPException(404, "File not found.")
         if target.is_file():
-            return FileResponse(target)
+            # Windows registry MIME mappings can label JavaScript as text/plain.
+            # Set the types required by browsers without changing global mappings.
+            media_types = {".js": "application/javascript", ".mjs": "application/javascript",
+                           ".css": "text/css", ".html": "text/html"}
+            return FileResponse(target, media_type=media_types.get(target.suffix.lower()))
         index = static_root / "index.html"
         if index.is_file() and (not path or "." not in path.rsplit("/", 1)[-1]):
-            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+            return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})
         raise HTTPException(404, "Frontend build not found.")
 
     return app

@@ -115,6 +115,7 @@ def test_open_by_default_preserves_configured_subscriber_and_no_implicit_opt_in(
     initial = status(client)
     assert initial["configured"] is True and initial["testChatConfigured"] is True
     assert initial["pollingEnabled"] is False and initial["reviewConfigured"] is False
+    assert initial["deliveryEnabled"] is False and initial["messageFormat"] == "link"
     assert initial["activeSubscribers"] == 1 and initial["pendingDeliveries"] == 0
     revision = initial["access"]["revision"]
     assert type(revision) is int
@@ -332,3 +333,13 @@ def test_delivery_history_distinguishes_empty_queues_retries_failures_and_sends(
     save(client, [])
     assert status(client)["pendingDeliveries"] == 0
     assert status(client)["deliveryHistory"] == {**history, "retry": 0}
+
+
+def test_status_describes_rich_delivery_configuration_without_sending(client):
+    from dataclasses import replace
+    settings = replace(client.app.state.settings, telegram_message_format="rich")
+    with TestClient(create_app(settings, client.app.state.engine)) as alternate:
+        result = status(alternate)
+        assert result["messageFormat"] == "rich"
+        assert result["deliveryEnabled"] is False
+        assert result["deliveryHistory"]["sent"] == 0
