@@ -7,7 +7,7 @@ records with no coordinates in the list.
 
 ## First sign-in
 
-1. Deploy a release with schema migrations 5–8. The production image applies
+1. Deploy a release with schema migrations 1–14. The production image applies
    migrations on startup; take a database backup before the first deployment.
 2. In an interactive shell on the deployed Railway `mcad-web` service, run
    `python -m mcad create-admin --email name@example.com`. Enter a unique
@@ -50,26 +50,28 @@ workers and both paid AI switches off by default in test.
 
 ## Telegram subscriber access
 
-Open **Administration → Telegram** as an administrator. **Check bot** reads the
+Open **Administration → Telegram → Connection & alerts** as an administrator. **Check bot** reads the
 bot identity and webhook status without sending a message. If polling is blocked
 by a webhook, check which service owns it before changing the configuration.
 **Send test message** contacts the configured test chat only. Use it only when
 the recipient expects a test.
 
-1. Keep access **Open** while preparing the list. Ask the person to send
+Open **Users & access** to manage the access policy.
+
+1. Keep **All subscribers** (open mode) selected while preparing the list. Ask the person to send
    `/id` in a private conversation with the bot. Enter their numeric user ID and
    select **Add ID**, or select **Add to list** beside an existing subscriber.
    The list accepts up to 500 distinct personal IDs.
 2. Select **Save access**. Adding an ID grants eligibility only. New recipients
    still send `/subscribe` privately. Anyone can opt out with `/unsubscribe`.
-3. To limit subscriber alerts, enable **Only send alerts to allowed user IDs**.
+3. To limit subscriber alerts, select **Listed users only** (restricted mode).
    Check the projected audience and select **Save access**. Groups and channels
    are excluded in restricted mode. An empty restricted list pauses all subscriber
    alerts. If a colleague saved first, reload and review their changes before saving.
 
 While restricted, removing an ID and saving cancels outstanding subscriber alerts
 for that ID. Telegram may already have accepted an in-flight message. To restore
-future alerts, add the ID again or return to **Open** and save. Subscription choices
+future alerts, add the ID again or return to **All subscribers** and save. Subscription choices
 are preserved and cancelled alerts are never replayed. The private review chat,
 moderation permissions and explicit test destination remain separate.
 
@@ -83,7 +85,7 @@ source checks and eligible subscriber count before diagnosing a delivery failure
 
 Keep `ENABLE_AI_SEARCH=false` until live research is approved. Saved search
 priorities guide open-web discovery rather than restricting it to a source
-list. The Discovery page shows run history, tokens, tool calls, and leads screened
+list. The AI discovery page shows run history, tokens, tool calls, and leads screened
 before verification. Admins can enter the applicable per-model rates and set
 a daily dashboard warning. Costs are estimates, not provider billing; the
 warning does not stop spending. Cost per approved incident uses priced runs
@@ -107,7 +109,7 @@ its new facts.
 When an editor rejects a draft, the original proposal and explanation are
 saved together as a confirmed regression case. With `ENABLE_AI_FEEDBACK=true`,
 an API key and background workers, the server batches new editorial rejections
-into prompt drafts. **Feedback & prompts** also supports an explicit draft request
+into prompt drafts. **Feedback and prompts** also supports an explicit draft request
 and evaluation. Case replay uses the saved evidence and editor's explanation
 without web tools. An administrator activates a version after all confirmed cases
 pass. Previous versions and the built-in prompt are available for rollback.

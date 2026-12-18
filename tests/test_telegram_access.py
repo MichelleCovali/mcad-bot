@@ -111,10 +111,23 @@ def test_only_administrators_can_view_change_or_check_telegram(client):
     assert status(client)["access"]["restricted"] is False
 
 
+def test_branch_inbox_removed_without_disabling_existing_bot_submission(client, factory):
+    from mcad.models import TelegramMissedEvent
+
+    reply = command(factory, 99, "/missed https://example.test/unverified-report")
+    assert "Saved for review" in reply[1]
+    with factory() as session:
+        row = session.scalar(select(TelegramMissedEvent).where(TelegramMissedEvent.update_id == 99))
+        assert row.source_url == "https://example.test/unverified-report"
+    assert client.get(f"{URL}/missed-events", headers=ADMIN).status_code == 404
+    assert status(client)["configured"] is True
+
+
 def test_open_by_default_preserves_configured_subscriber_and_no_implicit_opt_in(client):
     initial = status(client)
     assert initial["configured"] is True and initial["testChatConfigured"] is True
     assert initial["pollingEnabled"] is False and initial["reviewConfigured"] is False
+    assert initial["deliveryEnabled"] is False and initial["messageFormat"] == "link"
     assert initial["activeSubscribers"] == 1 and initial["pendingDeliveries"] == 0
     revision = initial["access"]["revision"]
     assert type(revision) is int
@@ -332,3 +345,13 @@ def test_delivery_history_distinguishes_empty_queues_retries_failures_and_sends(
     save(client, [])
     assert status(client)["pendingDeliveries"] == 0
     assert status(client)["deliveryHistory"] == {**history, "retry": 0}
+
+
+def test_status_describes_rich_delivery_configuration_without_sending(client):
+    from dataclasses import replace
+    settings = replace(client.app.state.settings, telegram_message_format="rich")
+    with TestClient(create_app(settings, client.app.state.engine)) as alternate:
+        result = status(alternate)
+        assert result["messageFormat"] == "rich"
+        assert result["deliveryEnabled"] is False
+        assert result["deliveryHistory"]["sent"] == 0

@@ -12,6 +12,7 @@ incidents.
 <<<<<<< Updated upstream
 - [Hosted map](https://mcad-web-production.up.railway.app/)
 - [Administration](https://mcad-web-production.up.railway.app/admin)
+- [Safe local setup and testing (Windows)](docs/local-testing.md)
 - [Operations workspace, invitations and release setup](docs/operations.md)
 - [Hosting, local development and Telegram setup](docs/hosting.md)
 - [Workbook import and data model](docs/data-import.md)

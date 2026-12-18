@@ -199,6 +199,17 @@ test chat, at most once per minute. It neither runs AI nor creates an incident. 
 checks mock both external providers and also exercise PostgreSQL and the production
 container; see [CI](ci.md).
 
+## Administration views
+
+**Search activity** shows the newest run, daily and per-run source checks and
+the automatic reporting window. A finished request can still have deferred
+leads, skipped searches or partial verification; unknown historical coverage
+is not marked as successful. **Search settings** groups activation, schedule,
+research allowance, models and optional pricing. **API costs** retains the full
+usage chart, allowance, warning threshold and run figures. Changing views or
+refreshing status never submits research. Pausing future searches does not
+cancel a currently accepted job.
+
 ## When search stops
 
 The schedule can be enabled while requests are failing. Inspect the latest run
